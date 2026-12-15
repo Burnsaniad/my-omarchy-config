@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import re
 import time
+import fcntl
+import contextlib
 
 STATE_DIR = os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
@@ -23,62 +25,95 @@ HISTORY_FILE = os.path.join(STATE_DIR, "history.json")
 LIVE_FILE = os.path.join(STATE_DIR, "live.json")
 USER_STATE_FILE = os.path.join(STATE_DIR, "user-state.json")
 QUIET_FILE = os.path.join(STATE_DIR, "quiet.json")
+LOCK_FILE = os.path.join(STATE_DIR, ".manage.lock")
+
+DEFAULT_STATE = {
+    "pinned": {},
+    "snoozed": {},
+    "wokeAt": {},
+    "mutedApps": {},
+    "readKeys": {},
+    "deletedKeys": {},
+    "clearedBefore": 0,
+    "focusUntil": 0,
+    "focusPreset": "",
+}
+
+
+@contextlib.contextmanager
+def state_lock():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOCK_FILE, "a", encoding="utf-8") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
 
 def atomic_write_json(file_path, data):
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
     dir_name = os.path.dirname(file_path)
-    with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False, encoding="utf-8") as tf:
-        if isinstance(data, str):
-            tf.write(data)
-        else:
-            json.dump(data, tf, separators=(",", ":"))
-        temp_name = tf.name
-    os.chmod(temp_name, 0o600)
-    os.replace(temp_name, file_path)
-
-def prune_user_state(keys_to_remove):
-    if not os.path.isfile(USER_STATE_FILE) or not keys_to_remove:
-        return
+    os.makedirs(dir_name, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=dir_name, prefix=".tmp-", suffix=".json")
     try:
-        with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-            s = json.load(f)
-        if not isinstance(s, dict):
-            return
-        changed = False
-        for field in ("pinned", "snoozed", "readKeys"):
-            d = s.get(field)
-            if isinstance(d, dict):
-                for k in keys_to_remove:
-                    if k in d:
-                        del d[k]
-                        changed = True
-        if changed:
-            atomic_write_json(USER_STATE_FILE, s)
-    except Exception as e:
-        print(f"error-prune-state: {e}", file=sys.stderr)
-
-def clear_all():
-    cutoff = int(time.time()) + 2
-
-    # Collect all keys currently in history and live so they are recorded as deleted
-    deleted_keys = set()
-    for path in (HISTORY_FILE, LIVE_FILE):
-        if not os.path.isfile(path):
-            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as tf:
+            if isinstance(data, str):
+                tf.write(data)
+            else:
+                json.dump(data, tf, separators=(",", ":"))
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, file_path)
+    except BaseException:
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                items = json.load(f)
-            if isinstance(items, list):
-                deleted_keys.update(
-                    item.get("key") for item in items
-                    if isinstance(item, dict) and item.get("key")
-                )
-        except Exception as e:
-            print(f"error-read-clear-keys: {e}", file=sys.stderr)
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
-    # Empty the persisted files so the notification plugin cannot render stale cards
-    atomic_write_json(HISTORY_FILE, [])
-    atomic_write_json(LIVE_FILE, [])
+
+def update_user_state(mutator):
+    """Locked read-modify-write; creates the file with defaults if missing."""
+    with state_lock():
+        s = read_json(USER_STATE_FILE, None)
+        if not isinstance(s, dict):
+            s = {}
+        for k, v in DEFAULT_STATE.items():
+            s.setdefault(k, type(v)() if isinstance(v, (dict, list)) else v)
+        mutator(s)
+        atomic_write_json(USER_STATE_FILE, s)
+
+
+def clear_all(include_pinned=False):
+    cutoff = int(time.time())
+    deleted_keys = set()
+
+    with state_lock():
+        state = read_json(USER_STATE_FILE, {})
+        pinned = state.get("pinned", {}) if isinstance(state, dict) else {}
+        keep = set() if include_pinned else set(pinned)
+        for path in (HISTORY_FILE, LIVE_FILE):
+            items = read_json(path, None)
+            if not isinstance(items, list):
+                continue
+            deleted_keys.update(
+                i.get("key") for i in items
+                if isinstance(i, dict) and i.get("key") and i.get("key") not in keep
+            )
+            kept_items = [
+                i for i in items
+                if isinstance(i, dict) and i.get("key") in keep
+            ]
+            atomic_write_json(path, kept_items)
 
     # Dismiss live cards from screen
     try:
@@ -86,26 +121,16 @@ def clear_all():
     except Exception:
         pass
 
-    # Clear volatile state but record clearedBefore AND deletedKeys into user-state.json
-    if os.path.isfile(USER_STATE_FILE):
-        try:
-            with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-                s = json.load(f)
-            if isinstance(s, dict):
-                s["pinned"] = {}
-                s["snoozed"] = {}
-                s["readKeys"] = {}
-                s["clearedBefore"] = cutoff
-                deleted = s.get("deletedKeys")
-                if not isinstance(deleted, dict):
-                    deleted = {}
-                for key in deleted_keys:
-                    deleted[key] = True
-                s["deletedKeys"] = deleted
-                atomic_write_json(USER_STATE_FILE, s)
-        except Exception:
-            pass
+    def mutate(s):
+        if include_pinned:
+            s["pinned"] = {}
+        s["snoozed"] = {k: v for k, v in s["snoozed"].items() if k in keep}
+        s["wokeAt"] = {k: v for k, v in s["wokeAt"].items() if k in keep}
+        s["readKeys"] = {k: v for k, v in s["readKeys"].items() if k in keep}
+        s["clearedBefore"] = max(int(s.get("clearedBefore") or 0), cutoff)
+        s["deletedKeys"].update({k: True for k in deleted_keys})
 
+    update_user_state(mutate)
     print("cleared")
 
 def delete_key(key):
@@ -114,138 +139,84 @@ def delete_key(key):
     delete_keys([key])
 
 def delete_keys(keys):
-    if not keys:
-        print("deleted 0 keys")
-        return
-    key_set = set(k for k in keys if k)
+    key_set = set(k for k in (keys or []) if k)
     if not key_set:
         print("deleted 0 keys")
         return
-    for path in (HISTORY_FILE, LIVE_FILE):
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                items = json.load(f)
+
+    with state_lock():
+        for path in (HISTORY_FILE, LIVE_FILE):
+            items = read_json(path, None)
             if isinstance(items, list):
-                filtered = [item for item in items if isinstance(item, dict) and item.get("key") not in key_set]
+                filtered = [item for item in items if not (isinstance(item, dict) and item.get("key") in key_set)]
                 if len(filtered) != len(items):
                     atomic_write_json(path, filtered)
-        except Exception as e:
-            print(f"error-delete-keys: {e}", file=sys.stderr)
 
-    # Persist deleted keys into user-state.json so they never reappear even if daemon flushes old history
-    if os.path.isfile(USER_STATE_FILE):
-        try:
-            with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-                s = json.load(f)
-            if isinstance(s, dict):
-                deleted = s.get("deletedKeys")
-                if not isinstance(deleted, dict):
-                    deleted = {}
-                for k in key_set:
-                    deleted[k] = True
-                s["deletedKeys"] = deleted
-                atomic_write_json(USER_STATE_FILE, s)
-        except Exception as e:
-            print(f"error-record-deleted: {e}", file=sys.stderr)
+    def mutate(s):
+        s["deletedKeys"].update({k: True for k in key_set})
+        for field in ("pinned", "snoozed", "wokeAt", "readKeys"):
+            for k in key_set:
+                s[field].pop(k, None)
 
-    prune_user_state(key_set)
+    update_user_state(mutate)
     print(f"deleted {len(key_set)} keys")
 
-def set_focus(seconds):
-    try:
-        subprocess.run(["systemctl", "--user", "stop", "omarchy-focus-timer.timer", "omarchy-focus-timer.service"],
-                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["systemctl", "--user", "reset-failed", "omarchy-focus-timer.service"],
-                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+def stop_focus_timer():
+    subprocess.run(["systemctl", "--user", "stop", "omarchy-focus-timer.timer"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["systemctl", "--user", "reset-failed", "omarchy-focus-timer.service"],
+                   check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+def set_focus(seconds):
+    stop_focus_timer()
     script_path = os.path.abspath(__file__)
 
     if seconds > 0:
         try:
-            subprocess.run([
-                "systemd-run", "--user", "--unit=omarchy-focus-timer",
-                f"--on-active={seconds}",
-                "python3", script_path, "set-focus", "-1"
-            ], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.run(
+                [
+                    "systemd-run", "--user", "--collect", "--unit=omarchy-focus-timer",
+                    f"--on-active={seconds}",
+                    sys.executable, script_path, "set-focus", "--", "-1",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            if r.returncode != 0:
+                print(f"error-set-focus: {r.stderr.strip() or 'systemd-run failed'}", file=sys.stderr)
+                sys.exit(1)
             subprocess.run(["omarchy-shell", "notifications", "setDnd", "on"],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            update_user_state(lambda s: s.update(focusUntil=int(time.time()) + seconds))
             print(f"focus-set-{seconds}s")
         except Exception as e:
-            print(f"error-set-focus: {e}")
+            print(f"error-set-focus: {e}", file=sys.stderr)
             sys.exit(1)
     elif seconds == 0:
         try:
             subprocess.run(["omarchy-shell", "notifications", "setDnd", "on"],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # Persist the indefinite focus state so it survives a restart
-            if os.path.isfile(USER_STATE_FILE):
-                try:
-                    with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-                        s = json.load(f)
-                    if isinstance(s, dict):
-                        s["focusUntil"] = 0
-                        s["focusPreset"] = "0"
-                        atomic_write_json(USER_STATE_FILE, s)
-                except Exception:
-                    pass
+            update_user_state(lambda s: s.update(focusUntil=0, focusPreset="0"))
             print("focus-on-indefinite")
         except Exception as e:
-            print(f"error-focus-on: {e}")
+            print(f"error-focus-on: {e}", file=sys.stderr)
             sys.exit(1)
     else:
         try:
             subprocess.run(["omarchy-shell", "notifications", "setDnd", "off"],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # Reset focusUntil in user-state.json
-            if os.path.isfile(USER_STATE_FILE):
-                try:
-                    with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-                        s = json.load(f)
-                    if isinstance(s, dict) and s.get("focusUntil", 0) != 0:
-                        s["focusUntil"] = 0
-                        s["focusPreset"] = ""
-                        atomic_write_json(USER_STATE_FILE, s)
-                except Exception:
-                    pass
+            update_user_state(lambda s: s.update(focusUntil=0, focusPreset=""))
             print("focus-off")
         except Exception as e:
-            print(f"error-focus-off: {e}")
+            print(f"error-focus-off: {e}", file=sys.stderr)
             sys.exit(1)
 
-def save_user_state(json_str):
-    if not json_str:
-        return
-    try:
-        parsed = json.loads(json_str)
-        atomic_write_json(USER_STATE_FILE, parsed)
-        print("state-saved")
-    except Exception as e:
-        print(f"error-saving-state: {e}")
 
 def toggle_dnd():
+    stop_focus_timer()
     try:
-        was_enabled = False
-        if os.path.isfile(QUIET_FILE):
-            try:
-                with open(QUIET_FILE, "r", encoding="utf-8") as f:
-                    was_enabled = bool(json.load(f).get("dnd", False))
-            except Exception:
-                pass
-        res = subprocess.run(["omarchy-shell", "notifications", "toggleDnd"], capture_output=True, text=True, check=False)
-        if not was_enabled and os.path.isfile(USER_STATE_FILE):
-            try:
-                with open(USER_STATE_FILE, "r", encoding="utf-8") as f:
-                    state = json.load(f)
-                if isinstance(state, dict) and (state.get("focusUntil", 0) or state.get("focusPreset", "")):
-                    state["focusUntil"] = 0
-                    state["focusPreset"] = ""
-                    atomic_write_json(USER_STATE_FILE, state)
-            except Exception as e:
-                print(f"error-reset-focus: {e}", file=sys.stderr)
+        res = subprocess.run(["omarchy-shell", "notifications", "toggleDnd"],
+                             capture_output=True, text=True, check=False)
+        update_user_state(lambda s: s.update(focusUntil=0, focusPreset=""))
         print(res.stdout.strip())
     except Exception as e:
         print(f"error: {e}")
@@ -267,7 +238,8 @@ def toggle_nightlight():
 def capture_snip():
     try:
         subprocess.run(["omarchy-shell", "user.notification-center", "close"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.Popen(["omarchy", "capture", "screenshot", "smart", "copy"])
+        subprocess.Popen(["sh", "-c", "sleep 0.3; exec omarchy capture screenshot smart copy"],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("snip-started")
     except Exception as e:
         print(f"error: {e}")
@@ -275,15 +247,21 @@ def capture_snip():
 def open_clipboard():
     try:
         subprocess.run(["omarchy-shell", "user.notification-center", "close"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.Popen(["omarchy-shell", "shell", "summon", "omarchy.clipboard"])
+        subprocess.Popen(["sh", "-c", "sleep 0.2; exec omarchy-shell shell summon omarchy.clipboard"],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("clipboard-opened")
     except Exception as e:
         print(f"error: {e}")
 
-def desktop_launcher_id(app):
+def desktop_launcher_id(app, desktop_entry=""):
+    entry = str(desktop_entry or "").strip()
+    if entry:
+        return entry if entry.endswith(".desktop") else f"{entry}.desktop"
     normalized = " ".join(str(app or "").lower().split())
     if normalized in ("telegram", "telegram desktop"):
         return "org.telegram.desktop.desktop"
+    if normalized:
+        return f"{normalized.replace(' ', '-')}.desktop"
     return ""
 
 
@@ -364,6 +342,9 @@ def focus_notification_window(app, sender_pid=0, title_hint=""):
     if pid > 0:
         candidates = [client for client in clients if client.get("pid") == pid]
 
+    if not candidates:
+        candidates = _match_app_client(clients, app)
+
     if not candidates and title_hint:
         needle = str(title_hint).strip().lower()
         if needle:
@@ -371,9 +352,6 @@ def focus_notification_window(app, sender_pid=0, title_hint=""):
                 client for client in clients
                 if needle in str(client.get("title") or "").lower()
             ]
-
-    if not candidates:
-        candidates = _match_app_client(clients, app)
 
     if not candidates:
         return False
@@ -417,11 +395,26 @@ def run_action(key, action_id=""):
                 if isinstance(ea, list) and 0 <= idx < len(ea) and isinstance(ea[idx], dict):
                     argv = ea[idx].get("argv")
                     if isinstance(argv, list) and all(isinstance(x, str) for x in argv) and len(argv) > 0:
-                        subprocess.Popen(argv)
+                        subprocess.Popen(argv, start_new_session=True,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL)
                         print("exec-action-launched")
                         return
         except Exception as e:
             print(f"error-exec-action: {e}")
+
+    # 1b. Check actions[].argv
+    acts = item.get("actions")
+    if action_id and isinstance(acts, list):
+        for i, a in enumerate(acts):
+            if isinstance(a, dict) and str(a.get("id") or a.get("key") or i) == action_id:
+                argv = a.get("argv")
+                if isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv):
+                    subprocess.Popen(argv, start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                    print("action-argv-launched")
+                    return
 
     # 2. Check default execArgv
     exec_argv_raw = item.get("execArgv", "")
@@ -429,7 +422,9 @@ def run_action(key, action_id=""):
         try:
             argv = json.loads(exec_argv_raw)
             if isinstance(argv, list) and all(isinstance(x, str) for x in argv) and len(argv) > 0:
-                subprocess.Popen(argv)
+                subprocess.Popen(argv, start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
                 print("exec-argv-launched")
                 return
         except Exception as e:
@@ -455,7 +450,7 @@ def run_action(key, action_id=""):
         except Exception as e:
             print(f"error-focus-app: {e}")
 
-        launcher_id = desktop_launcher_id(app)
+        launcher_id = desktop_launcher_id(app, item.get("desktopEntry", ""))
         if launcher_id:
             try:
                 launch_result = subprocess.run(
@@ -488,12 +483,12 @@ def send_test():
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: manage.py [clear | delete <key> | delete-keys <keys...> | set-focus <sec> | save-state <json> | toggle-dnd | toggle-idle | toggle-nightlight | snip | clipboard | run-action <key> [action_id] | send-test]")
+        print("Usage: manage.py [clear [--all] | delete <key> | delete-keys <keys...> | set-focus <sec> | toggle-dnd | toggle-idle | toggle-nightlight | snip | clipboard | run-action <key> [action_id] | send-test]")
         sys.exit(1)
 
     cmd = sys.argv[1]
     if cmd == "clear":
-        clear_all()
+        clear_all(include_pinned="--all" in sys.argv[2:])
     elif cmd == "delete":
         key = sys.argv[2] if len(sys.argv) > 2 else ""
         delete_key(key)
@@ -512,9 +507,6 @@ def main():
             print(f"error: invalid focus duration: {args[0]}", file=sys.stderr)
             sys.exit(1)
         set_focus(sec)
-    elif cmd == "save-state":
-        json_data = sys.argv[2] if len(sys.argv) > 2 else "{}"
-        save_user_state(json_data)
     elif cmd == "toggle-dnd":
         toggle_dnd()
     elif cmd == "toggle-idle":

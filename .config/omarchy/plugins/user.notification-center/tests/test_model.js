@@ -42,4 +42,66 @@ const visible = context.filterNotifications(parsed, clearedAt25, "All", "", 120,
 assert.strictEqual(visible.length, 1)
 assert.strictEqual(visible[0].key, "new_arrival")
 
+// Test pinned notifications survive clearedBefore
+const pinnedAndNormal = [
+  { key: "pinned_1", app: "Slack", summary: "Pinned", ts: 10 },
+  { key: "normal_1", app: "Slack", summary: "Normal", ts: 10 }
+]
+const pinnedState = context.defaultUserState()
+pinnedState.pinned["pinned_1"] = true
+pinnedState.clearedBefore = 25
+const afterClear = context.filterNotifications(pinnedAndNormal, pinnedState, "All", "", 30, {})
+assert.strictEqual(JSON.stringify(afterClear.map((item) => item.key)), JSON.stringify(["pinned_1"]))
+
+// H2: expired snooze -> after wake + read, item is read; wokeAt orders it
+{
+  const st = context.defaultUserState()
+  st.wokeAt.k = 100
+  st.readKeys.k = true
+  const r = context.filterNotifications([{ key: "k", app: "A", summary: "s", body: "", urgency: 1, ts: 50 }], st, "All", "", 500, {})
+  assert.strictEqual(r[0].isRead, true)
+  assert.strictEqual(r[0].effectiveTs, 100)
+}
+
+// H4: verification-code false positives & positives
+for (const [s, b] of [["Shipping", "order 1234 shipped"], ["Build", "Decode 4096"], ["Zip", "Zipcode 90210"], ["Chat", "2026 pinned"]]) {
+  assert.strictEqual(context.extractVerificationCode(s, b), "")
+}
+assert.strictEqual(context.extractVerificationCode("Bank", "Your login code is 482913"), "482913")
+assert.strictEqual(context.extractVerificationCode("G", "G-123456 is your Google verification code"), "123456")
+assert.strictEqual(context.extractVerificationCode("Auth", "Use code 123 456 to sign in"), "123456")
+assert.strictEqual(context.extractVerificationCode("PIN", "Your PIN: 4821"), "4821")
+
+// M1: URL sanitiser
+assert.strictEqual(context.sanitizeUrl("https://google.com@evil.example/x"), "")
+assert.strictEqual(context.sanitizeUrl("https://example.com/a b"), "")
+assert.strictEqual(context.sanitizeUrl("http://localhost; rm"), "")
+assert.strictEqual(context.sanitizeUrl("https://en.wikipedia.org/wiki/Foo_(bar))"), "https://en.wikipedia.org/wiki/Foo_(bar)")
+assert.strictEqual(context.sanitizeUrl("https://bücher.de/x"), "https://bücher.de/x")
+assert.strictEqual(context.sanitizeUrl("file:///etc/passwd"), "")
+
+// M3: pinned+muted not shown in Pinned filter
+{
+  const st = context.defaultUserState()
+  st.pinned.k1 = true
+  st.mutedApps.Noisy = true
+  const r = context.filterNotifications([{ key: "k1", app: "Noisy", summary: "s", body: "", urgency: 1, ts: 50 }], st, "Pinned", "", 500, {})
+  assert.strictEqual(r.length, 0)
+}
+
+// M7: millisecond ts normalised; live item without ts is stable across parses
+{
+  const a = context.normalizeItem({ key: "x" }, true).ts
+  const b = context.normalizeItem({ key: "x" }, true).ts
+  assert.strictEqual(a, b)
+  assert.ok(context.normalizeItem({ key: "m", ts: 1797265612470 }, false).ts < 1e11)
+}
+
+// H6: failed parse is reported
+assert.strictEqual(context.parseListChecked("{not json").ok, false)
+assert.strictEqual(context.parseNotificationsChecked("", "{bad").complete, false)
+
+// L3: iconGlyphFor ignores summary text
+assert.strictEqual(context.iconGlyphFor({ app: "Bank", appIcon: "", summary: "Your verification code" }), "\uf0f3")
+
 console.log("ok")

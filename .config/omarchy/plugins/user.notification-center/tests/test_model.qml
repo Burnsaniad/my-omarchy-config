@@ -11,7 +11,6 @@ TestCase {
     ]
     var state = Model.defaultUserState()
     state.deletedKeys.old = true
-    state.clearedBefore = 5
 
     var result = Model.filterNotifications(items, state, "All", "", 10, {})
 

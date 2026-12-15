@@ -29,8 +29,8 @@ Written in QML and JavaScript using Quickshell and Omarchy's UI kit (`qs.Commons
 
 ### 2. Quick Settings & Control Panel
 - **Timed Focus / DND Presets:**
-  - Toggle DND indefinitely or choose preset focus intervals: **15m**, **30m**, **1h**, **2h**.
-  - Powered by user-level transient systemd timers (`systemd-run --user --unit=omarchy-focus-timer`), automatically restoring notifications when the timer elapses.
+  - Toggle DND indefinitely or choose preset focus intervals: **30m**, **1h**, **Until tomorrow**.
+  - Powered by user-level transient systemd timers (`systemd-run --user --unit=omarchy-focus-timer`), automatically switching DND off when the timer elapses.
 - **Keep Awake (Idle Inhibitor):** Toggle system idle suppression via `omarchy toggle idle`.
 - **Night Light:** Toggle Hyprsunset color temperature via `omarchy toggle nightlight`.
 - **Smart Snipping:** One-click region screen capture via `omarchy capture screenshot smart copy`.
@@ -38,7 +38,7 @@ Written in QML and JavaScript using Quickshell and Omarchy's UI kit (`qs.Commons
 
 ### 3. Notification Management
 - **Full History Stream:** Parses live and historical notification records from `~/.local/state/omarchy/notifications/`.
-- **Filter Tabs:** Quickly switch between **All**, **Unread**, and **Pinned** notifications.
+- **Filter Tabs:** Quickly switch between **All**, **Unread**, **Urgent**, **Messages**, **Pinned**, and **Snoozed** notifications (or cycle with `[` / `]`).
 - **Instant Search:** Filter alerts dynamically by application name, title, or body content.
 - **Application Grouping:** Collapse multiple notifications from the same application into compact stacks.
 - **Pinning:** Keep important notifications permanently visible at the top of the stack.
@@ -48,7 +48,7 @@ Written in QML and JavaScript using Quickshell and Omarchy's UI kit (`qs.Commons
 
 ### 4. Interactive Actions & Window Switching
 - **Action Buttons:** Trigger inline actions directly from notification cards (e.g. reply, open link, dismiss).
-- **Auto-Focus App:** Clicking a notification card intelligently finds and focuses the originating application window in Hyprland (matching sender PID or client class) or launches it with `gtk-launch`.
+- **Auto-Focus App:** Clicking a notification card intelligently finds and focuses the originating application window in Hyprland (matching sender PID or client class) or launches it with `gtk-launch` (using `desktopEntry` or normalized app name).
 
 ### 5. Robust State Persistence & Localization
 - **Atomic Persistence:** State (read status, pins, snoozes, mutes, deleted keys) is saved atomically to `~/.local/state/omarchy/notifications/user-state.json`.
@@ -147,8 +147,9 @@ python3 manage.py set-focus -1
 python3 manage.py toggle-idle
 python3 manage.py toggle-nightlight
 
-# Clear all notifications
+# Clear non-pinned notifications (pass --all to also remove pins)
 python3 manage.py clear
+python3 manage.py clear --all
 ```
 
 ---

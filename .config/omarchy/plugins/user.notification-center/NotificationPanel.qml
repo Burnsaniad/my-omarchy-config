@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
@@ -21,6 +22,8 @@ Item {
 
   property var rawNotifications: []
   property bool rawNotificationsLoaded: false
+  property bool notificationsComplete: false
+  property bool userStateLoaded: false
   property var userState: Model.defaultUserState()
   property string activeFilter: "All"
   property string activeAppFilter: ""
@@ -62,13 +65,44 @@ Item {
   }
 
   Timer {
+    interval: 30000
+    running: panelRoot.panelOpened
+    repeat: true
+    onTriggered: panelRoot.currentEpochSec = Math.floor(Date.now() / 1000)
+  }
+
+  function expireSnoozes() {
+    var now = Math.floor(Date.now() / 1000)
+    var s = Object.assign({}, panelRoot.userState.snoozed || {})
+    var rk = Object.assign({}, panelRoot.userState.readKeys || {})
+    var w = Object.assign({}, panelRoot.userState.wokeAt || {})
+    var changed = false
+    for (var k in s) {
+      var until = Number(s[k])
+      if (until <= now) {
+        w[k] = until
+        delete s[k]
+        delete rk[k]
+        changed = true
+      }
+    }
+    if (!changed) return
+    panelRoot.userState.snoozed = s
+    panelRoot.userState.readKeys = rk
+    panelRoot.userState.wokeAt = w
+    panelRoot.userStateChanged()
+    panelRoot.saveState()
+  }
+
+  Timer {
     id: snoozeExpiryTimer
     running: panelRoot.panelOpened && panelRoot.nextSnoozeExpiry > 0
     interval: Math.min(2147483647, Math.max(1000, (panelRoot.nextSnoozeExpiry - panelRoot.filterEpochSec) * 1000))
     repeat: false
     onTriggered: {
       panelRoot.filterEpochSec = Math.floor(Date.now() / 1000)
-      restart()
+      panelRoot.expireSnoozes()
+      if (panelRoot.nextSnoozeExpiry > 0) restart()
     }
   }
 
@@ -78,7 +112,9 @@ Item {
   property var committedDeletes: ({})
   property string undoMessage: ""
   property bool undoVisible: false
-  property string undoAction: ""
+  property string pendingKind: ""      // "", "delete", "clear"
+  property string toastKind: ""        // "", "delete", "clear", "mute:<app>", "info"
+  property real prevClearedBefore: 0
 
   // Non-destructive active notifications (filters out pending deletes)
   readonly property var activeNotifications: {
@@ -152,6 +188,7 @@ Item {
         isPinned: Boolean(it.isPinned),
         isSnoozed: Boolean(it.isSnoozed),
         isGroupHeader: Boolean(it.isGroupHeader),
+        isGroupChild: Boolean(it.isGroupChild),
         groupExtraCount: Number(it.groupExtraCount || 0),
         groupExpanded: Boolean(it.groupExpanded)
       }
@@ -165,6 +202,7 @@ Item {
               currentItem.isSnoozed !== rowData.isSnoozed ||
               currentItem.sectionName !== rowData.sectionName ||
               currentItem.isGroupHeader !== rowData.isGroupHeader ||
+              currentItem.isGroupChild !== rowData.isGroupChild ||
               currentItem.groupExpanded !== rowData.groupExpanded ||
               currentItem.groupExtraCount !== rowData.groupExtraCount) {
             notifListModel.set(i, rowData)
@@ -200,16 +238,16 @@ Item {
     var unreadOpen = panelRoot.unreadAtOpen
     for (var i = 0; i < list.length; i++) {
       var it = list[i]
-      if (Model.isPinned(state, it.key)) pinned++
       if (Model.isSnoozed(state, it.key, epoch)) {
         snoozed++
         continue
       }
       if (Model.isMuted(state, it.app)) continue
+      if (Model.isPinned(state, it.key)) pinned++
       all++
       if (!Model.isRead(state, it.key) || Boolean(unreadOpen[it.key])) unread++
       if (it.urgency === 2) urgent++
-      if (Model.supportsReply(it)) messages++
+      if (Model.isMessageApp(it)) messages++
     }
     return { all: all, unread: unread, urgent: urgent, messages: messages, pinned: pinned, snoozed: snoozed }
   }
@@ -232,7 +270,7 @@ Item {
   }
 
   readonly property string clearBtnLabel: {
-    if (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "") {
+    if (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "" && panelRoot.activeAppFilter === "") {
       return strings.t("clear")
     }
     return strings.t("clearCount").arg(panelRoot.clearableCount)
@@ -266,7 +304,7 @@ Item {
 
   function adjustAudioVolume(delta) {
     if (!audioSink || !audioSink.audio) return
-    var next = Math.max(0, Math.min(1.5, Number(audioSink.audio.volume || 0) + delta))
+    var next = Math.max(0, Math.min(1.0, Number(audioSink.audio.volume || 0) + delta))
     audioSink.audio.volume = next
     if (next > 0 && audioSink.audio.muted) audioSink.audio.muted = false
   }
@@ -278,10 +316,10 @@ Item {
       Quickshell.execDetached(["omarchy", "toggle", "idle"])
     } else if (action === "snip") {
       panelRoot.closeRequested()
-      Quickshell.execDetached(["omarchy", "capture", "screenshot", "smart", "copy"])
+      Quickshell.execDetached(["sh", "-c", "sleep 0.3; exec omarchy capture screenshot smart copy"])
     } else if (action === "clipboard") {
       panelRoot.closeRequested()
-      Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omarchy.clipboard"])
+      Quickshell.execDetached(["sh", "-c", "sleep 0.2; exec omarchy-shell shell summon omarchy.clipboard"])
     } else {
       Quickshell.execDetached(["python3", panelRoot.manageScript, action])
     }
@@ -415,7 +453,7 @@ Item {
   // STATE PERSISTENCE & DEBOUNCING
   // ---------------------------------------------------------------------------
   readonly property string manageScript: decodeURIComponent(Qt.resolvedUrl("manage.py").toString().replace(/^file:\/\//, ""))
-  readonly property string stateFilePath: Quickshell.env("HOME") + "/.local/state/omarchy/notifications/user-state.json"
+  readonly property string stateFilePath: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/notifications/user-state.json"
   property string lastSerializedState: ""
 
   FileView {
@@ -425,12 +463,17 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
+      panelRoot.userStateLoaded = true
       var txt = text()
       if (txt && txt.trim() === panelRoot.lastSerializedState.trim()) {
         return // Ignore reload triggered by our own serialization write
       }
       panelRoot.userState = Model.parseUserState(txt)
+      panelRoot.expireSnoozes()
       if (panelRoot.rawNotificationsLoaded) panelRoot.pruneUserState()
+    }
+    onLoadFailed: {
+      panelRoot.userStateLoaded = true
     }
   }
 
@@ -438,11 +481,15 @@ Item {
     id: saveStateDebounceTimer
     interval: 150
     repeat: false
-    onTriggered: {
-      var jsonText = Model.serializeUserState(panelRoot.userState)
-      panelRoot.lastSerializedState = jsonText
-      userStateFile.setText(jsonText)
-    }
+    onTriggered: panelRoot.saveStateNow()
+  }
+
+  function saveStateNow() {
+    saveStateDebounceTimer.stop()
+    if (!panelRoot.userStateLoaded) return
+    var jsonText = Model.serializeUserState(panelRoot.userState)
+    panelRoot.lastSerializedState = jsonText
+    userStateFile.setText(jsonText)
   }
 
   function saveState() {
@@ -450,12 +497,13 @@ Item {
   }
 
   function pruneUserState() {
+    if (!panelRoot.notificationsComplete) return
     var present = {}
     for (var i = 0; i < panelRoot.rawNotifications.length; i++) {
       if (panelRoot.rawNotifications[i] && panelRoot.rawNotifications[i].key) present[panelRoot.rawNotifications[i].key] = true
     }
     var changed = false
-    var fields = ["pinned", "snoozed", "readKeys"]
+    var fields = ["pinned", "snoozed", "wokeAt", "readKeys"]
     for (var fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
       var field = fields[fieldIndex]
       var values = panelRoot.userState[field] || {}
@@ -467,18 +515,36 @@ Item {
       }
       panelRoot.userState[field] = values
     }
-    // Cap deletedKeys if it grows beyond 500 entries to prevent state file bloat
+
+    // Only drop tombstones whose notification is gone from both files, with a hard safety cap of 2000
     var dk = panelRoot.userState.deletedKeys || {}
-    var dkKeys = Object.keys(dk)
-    if (dkKeys.length > 500) {
-      var trimmed = {}
-      for (var t = dkKeys.length - 300; t < dkKeys.length; t++) {
-        trimmed[dkKeys[t]] = true
+    var kept = {}
+    var dropped = false
+    var keptList = []
+    for (var dkKey in dk) {
+      if (present[dkKey]) {
+        kept[dkKey] = dk[dkKey]
+        keptList.push({ k: dkKey, ts: typeof dk[dkKey] === "number" ? dk[dkKey] : 0 })
+      } else {
+        dropped = true
       }
-      panelRoot.userState.deletedKeys = trimmed
+    }
+    if (keptList.length > 2000) {
+      keptList.sort(function(a, b) { return a.ts - b.ts })
+      kept = {}
+      for (var t = keptList.length - 2000; t < keptList.length; t++) {
+        kept[keptList[t].k] = dk[keptList[t].k]
+      }
+      dropped = true
+    }
+    if (dropped) {
+      panelRoot.userState.deletedKeys = kept
       changed = true
     }
-    if (changed) panelRoot.saveState()
+    if (changed) {
+      panelRoot.userStateChanged()
+      panelRoot.saveState()
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -506,18 +572,29 @@ Item {
     // Safely iterate through items that are actually visible
     for (var i = startIdx; i < notifListModel.count; i++) {
       var itemDelegate = notifListView.itemAtIndex(i)
-      if (itemDelegate) {
-        var itemTop = itemDelegate.y
-        if (itemTop > bottomY) break // Scrolled below viewport
-      }
+      if (!itemDelegate) continue
+      var itemTop = itemDelegate.y
+      if (itemTop > bottomY) break // Scrolled below viewport
 
       var it = notifListModel.get(i)
       if (it && it.key) {
-        if (!panelRoot.userState.readKeys[it.key]) {
-          panelRoot.userState.readKeys[it.key] = true
-          notifListModel.setProperty(i, "isRead", true)
-          changed = true
+        var data = panelRoot.notifDataByKey[it.key]
+        var keysToMark = [it.key]
+        if (data && data.isGroupHeader && !data.groupExpanded) {
+          for (var g = 0; g < panelRoot.filteredList.length; g++) {
+            var x = panelRoot.filteredList[g]
+            if (x.app === data.app && x.sectionName === data.sectionName) {
+              keysToMark.push(x.key)
+            }
+          }
         }
+        for (var q = 0; q < keysToMark.length; q++) {
+          if (!panelRoot.userState.readKeys[keysToMark[q]]) {
+            panelRoot.userState.readKeys[keysToMark[q]] = true
+            changed = true
+          }
+        }
+        if (!it.isRead) notifListModel.setProperty(i, "isRead", true)
       }
     }
 
@@ -529,6 +606,10 @@ Item {
 
   onPanelOpenedChanged: {
     if (panelOpened) {
+      var nowSec = Math.floor(Date.now() / 1000)
+      panelRoot.currentEpochSec = nowSec
+      panelRoot.filterEpochSec = nowSec
+      panelRoot.expireSnoozes()
       // 1. Take snapshot of currently unread items so Unread chip doesn't vanish while open
       var unreadMap = {}
       for (var i = 0; i < panelRoot.rawNotifications.length; i++) {
@@ -543,8 +624,14 @@ Item {
     } else {
       // Commit any pending deletions when panel closes
       panelRoot.commitPendingDeletes()
+      if (saveStateDebounceTimer.running) panelRoot.saveStateNow()
       focusMenuOverlay.visible = false
       mutedAppsOverlay.visible = false
+      panelRoot.activeFilter = "All"
+      panelRoot.activeAppFilter = ""
+      panelRoot.searchQuery = ""
+      searchInput.text = ""
+      panelRoot.expandedApps = ({})
     }
   }
 
@@ -588,7 +675,36 @@ Item {
     panelRoot.pendingDeletesMap = newMap
 
     panelRoot.undoMessage = strings.tn("notificationsDismissed", newDeletes.length).arg(newDeletes.length)
-    panelRoot.undoAction = "delete"
+    if (panelRoot.pendingKind !== "clear") panelRoot.pendingKind = "delete"
+    panelRoot.toastKind = panelRoot.pendingKind
+    panelRoot.undoVisible = true
+    undoTimer.restart()
+  }
+
+  function dismissGroup(app, sectionName) {
+    if (!app) return
+    var toDismiss = []
+    for (var i = 0; i < panelRoot.filteredList.length; i++) {
+      var it = panelRoot.filteredList[i]
+      if (it && it.key && it.app === app && it.sectionName === sectionName && !Model.isPinned(panelRoot.userState, it.key)) {
+        toDismiss.push(it)
+      }
+    }
+    if (toDismiss.length === 0) return
+
+    var newDeletes = panelRoot.pendingDeletes.slice()
+    var newMap = Object.assign({}, panelRoot.pendingDeletesMap)
+    for (var j = 0; j < toDismiss.length; j++) {
+      var item = toDismiss[j]
+      if (newDeletes.indexOf(item.key) < 0) newDeletes.push(item.key)
+      newMap[item.key] = item
+    }
+    panelRoot.pendingDeletes = newDeletes
+    panelRoot.pendingDeletesMap = newMap
+
+    panelRoot.undoMessage = strings.tn("notificationsDismissed", newDeletes.length).arg(newDeletes.length)
+    if (panelRoot.pendingKind !== "clear") panelRoot.pendingKind = "delete"
+    panelRoot.toastKind = panelRoot.pendingKind
     panelRoot.undoVisible = true
     undoTimer.restart()
   }
@@ -618,15 +734,20 @@ Item {
     panelRoot.pendingDeletes = newDeletes
     panelRoot.pendingDeletesMap = newMap
 
-    var isClearAll = (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "")
+    var hasPinned = Object.keys(panelRoot.userState.pinned || {}).length > 0
+    var hasSnoozed = Object.keys(panelRoot.userState.snoozed || {}).length > 0
+    var isClearAll = (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "" && panelRoot.activeAppFilter === "" &&
+                      !hasPinned && !hasSnoozed && panelRoot.countMuted === 0)
     if (isClearAll) {
-      panelRoot.userState.clearedBefore = Math.floor(Date.now() / 1000) + 2
+      panelRoot.prevClearedBefore = Number(panelRoot.userState.clearedBefore || 0)
+      panelRoot.userState.clearedBefore = Math.floor(Date.now() / 1000)
       panelRoot.userStateChanged()
       panelRoot.saveState()
     }
 
     panelRoot.undoMessage = strings.tn("notificationsCleared", toClear.length).arg(toClear.length)
-    panelRoot.undoAction = isClearAll ? "clear" : "delete"
+    panelRoot.pendingKind = isClearAll ? "clear" : "delete"
+    panelRoot.toastKind = panelRoot.pendingKind
     panelRoot.undoVisible = true
     undoTimer.restart()
   }
@@ -634,58 +755,70 @@ Item {
   function commitPendingDeletes() {
     if (panelRoot.pendingDeletes.length === 0) {
       panelRoot.undoVisible = false
-      panelRoot.undoAction = ""
+      panelRoot.pendingKind = ""
+      panelRoot.toastKind = ""
       return
     }
     var keys = panelRoot.pendingDeletes.slice()
-    var isClearAll = (panelRoot.undoAction === "clear") || (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "") || (keys.length >= panelRoot.rawNotifications.length)
+    var isClearAll = (panelRoot.pendingKind === "clear")
+    var nowSec = Math.floor(Date.now() / 1000)
     var committed = Object.assign({}, panelRoot.committedDeletes)
     var deleted = Object.assign({}, panelRoot.userState.deletedKeys || {})
     for (var i = 0; i < keys.length; i++) {
       committed[keys[i]] = true
-      deleted[keys[i]] = true
+      deleted[keys[i]] = nowSec
     }
     panelRoot.committedDeletes = committed
     panelRoot.userState.deletedKeys = deleted
     if (isClearAll) {
-      panelRoot.userState.clearedBefore = Math.max(Number(panelRoot.userState.clearedBefore || 0), Math.floor(Date.now() / 1000) + 2)
+      panelRoot.userState.clearedBefore = Math.max(Number(panelRoot.userState.clearedBefore || 0), nowSec)
     }
     panelRoot.userStateChanged()
-    panelRoot.saveState()
+    panelRoot.saveStateNow()
 
     if (isClearAll) {
       Quickshell.execDetached(["python3", panelRoot.manageScript, "clear"])
     } else {
-      for (var offset = 0; offset < keys.length; offset += 50) {
-        Quickshell.execDetached(["python3", panelRoot.manageScript, "delete-keys", "--"].concat(keys.slice(offset, offset + 50)))
-      }
+      Quickshell.execDetached(["python3", panelRoot.manageScript, "delete-keys", "--"].concat(keys))
     }
     panelRoot.pendingDeletes = []
     panelRoot.pendingDeletesMap = ({})
     panelRoot.undoVisible = false
-    panelRoot.undoAction = ""
+    panelRoot.pendingKind = ""
+    panelRoot.toastKind = ""
     undoTimer.stop()
   }
 
   function performUndo() {
-    if (panelRoot.undoAction === "clear") {
-      panelRoot.userState.clearedBefore = 0
+    var keepPending = false
+    if (panelRoot.toastKind === "clear") {
+      panelRoot.userState.clearedBefore = panelRoot.prevClearedBefore
       panelRoot.userStateChanged()
       panelRoot.saveState()
       panelRoot.pendingDeletes = []
       panelRoot.pendingDeletesMap = ({})
-      panelRoot.undoAction = ""
-    } else if (panelRoot.undoAction.indexOf("mute:") === 0) {
-      panelRoot.unmuteApp(panelRoot.undoAction.slice(5))
-      panelRoot.undoAction = ""
-      if (panelRoot.pendingDeletes.length > 0) undoTimer.restart()
-    } else {
+      panelRoot.pendingKind = ""
+    } else if (panelRoot.toastKind.indexOf("mute:") === 0) {
+      panelRoot.unmuteApp(panelRoot.toastKind.slice(5))
+      keepPending = panelRoot.pendingDeletes.length > 0
+    } else if (panelRoot.toastKind === "delete") {
       panelRoot.pendingDeletes = []
       panelRoot.pendingDeletesMap = ({})
-      panelRoot.undoAction = ""
+      panelRoot.pendingKind = ""
     }
-    panelRoot.undoVisible = false
+    panelRoot.toastKind = ""
     undoTimer.stop()
+    if (keepPending) {
+      var n = panelRoot.pendingDeletes.length
+      panelRoot.undoMessage = panelRoot.pendingKind === "clear"
+        ? strings.tn("notificationsCleared", n).arg(n)
+        : strings.tn("notificationsDismissed", n).arg(n)
+      panelRoot.toastKind = panelRoot.pendingKind || "delete"
+      panelRoot.undoVisible = true
+      undoTimer.restart()
+    } else {
+      panelRoot.undoVisible = false
+    }
   }
 
   Timer {
@@ -732,8 +865,8 @@ Item {
     panelRoot.userStateChanged()
     panelRoot.saveState()
 
-    panelRoot.undoMessage = "Muted " + app
-    panelRoot.undoAction = "mute:" + app
+    panelRoot.undoMessage = strings.t("mutedApp").arg(app)
+    panelRoot.toastKind = "mute:" + app
     panelRoot.undoVisible = true
     undoTimer.restart()
   }
@@ -765,14 +898,6 @@ Item {
   // FOCUS (DO NOT DISTURB) MANAGEMENT
   // ---------------------------------------------------------------------------
   property bool dndActive: false
-  property bool ignoreQuietUpdates: false
-
-  Timer {
-    id: quietIgnoreTimer
-    interval: 500
-    repeat: false
-    onTriggered: panelRoot.ignoreQuietUpdates = false
-  }
 
   function toggleFocus() {
     if (panelRoot.dndActive) {
@@ -782,12 +907,22 @@ Item {
     }
   }
 
-  function setFocusDuration(seconds) {
+  function setFocusPreset(sec) {
+    if (sec === -2) {
+      var rem = Math.max(60, Model.getTomorrowSec() - Math.floor(Date.now() / 1000))
+      panelRoot.setFocusDuration(rem, "tomorrow")
+    } else {
+      panelRoot.setFocusDuration(sec, String(sec))
+    }
+  }
+
+  function setFocusDuration(seconds, presetKey) {
     focusMenuOverlay.visible = false
+    var now = Math.floor(Date.now() / 1000)
 
     if (seconds > 0) {
-      panelRoot.userState.focusUntil = Math.floor(Date.now() / 1000) + seconds
-      panelRoot.userState.focusPreset = String(seconds)
+      panelRoot.userState.focusUntil = now + seconds
+      panelRoot.userState.focusPreset = presetKey || String(seconds)
     } else if (seconds === 0) {
       panelRoot.userState.focusUntil = 0
       panelRoot.userState.focusPreset = "0"
@@ -804,25 +939,18 @@ Item {
 
   function formatExpiryClock(epochSec) {
     if (!epochSec || epochSec <= 0) return ""
-    var d = new Date(epochSec * 1000)
-    var hrs = d.getHours()
-    var mins = d.getMinutes()
-    var ampm = hrs >= 12 ? "PM" : "AM"
-    var h12 = hrs % 12
-    if (h12 === 0) h12 = 12
-    var mStr = mins < 10 ? ("0" + mins) : String(mins)
-    return h12 + ":" + mStr + " " + ampm
+    return Qt.formatTime(new Date(epochSec * 1000), Locale.ShortFormat)
   }
 
   function formatRemainingDetailed(epochSec) {
     if (!epochSec || epochSec <= 0) return ""
     var diff = epochSec - panelRoot.currentEpochSec
-    if (diff <= 0) return "expired"
+    if (diff <= 0) return strings.t("expired")
     var mins = Math.ceil(diff / 60)
-    if (mins < 60) return mins + "m left"
+    if (mins < 60) return strings.t("minsLeft").arg(mins)
     var hrs = Math.floor(mins / 60)
     var remM = mins % 60
-    return remM > 0 ? (hrs + "h " + remM + "m left") : (hrs + "h left")
+    return remM > 0 ? strings.t("hoursMinsLeft").arg(hrs).arg(remM) : strings.t("hoursLeft").arg(hrs)
   }
 
   readonly property string focusStatusText: {
@@ -938,21 +1066,42 @@ Item {
 
   function activateSelected() {
     var cur = notifListView.itemAtIndex(notifListView.currentIndex)
-    if (cur && typeof cur.runPrimaryAction === "function") {
-      cur.runPrimaryAction()
+    if (cur && typeof cur.runFirstButton === "function") {
+      cur.runFirstButton()
     }
   }
 
   function deleteSelected() {
-    var it = notifListModel.get(notifListView.currentIndex)
+    var idx = notifListView.currentIndex
+    if (idx < 0 || idx >= notifListModel.count) return
+    var it = notifListModel.get(idx)
     if (it && it.key) {
       panelRoot.dismissItem(it.key)
     }
   }
 
+  function cycleFilter(delta) {
+    var order = ["All", "Unread", "Urgent", "Messages", "Pinned", "Snoozed"]
+    var idx = order.indexOf(panelRoot.activeFilter)
+    if (idx < 0) idx = 0
+    panelRoot.activeFilter = order[(idx + delta + order.length) % order.length]
+  }
+
   function handleTextKey(text, modifiers) {
+    if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+      if (modifiers & Qt.ControlModifier) {
+        if (text === "\u0004" || text === "d") panelRoot.scrollPage(5)
+        else if (text === "\u0015" || text === "u") panelRoot.scrollPage(-5)
+      }
+      return
+    }
+    if (text !== "g") panelRoot.gPending = false
     if (text === "/") {
       panelRoot.enterSearch()
+    } else if (text === "[") {
+      panelRoot.cycleFilter(-1)
+    } else if (text === "]") {
+      panelRoot.cycleFilter(1)
     } else if (text === "n") {
       panelRoot.nextMatch()
     } else if (text === "N") {
@@ -962,13 +1111,19 @@ Item {
     } else if (text === "d") {
       panelRoot.deleteSelected()
     } else if (text === "p") {
-      var itP = notifListModel.get(notifListView.currentIndex)
-      if (itP && itP.key) panelRoot.togglePin(itP.key)
+      var idxP = notifListView.currentIndex
+      if (idxP >= 0 && idxP < notifListModel.count) {
+        var itP = notifListModel.get(idxP)
+        if (itP && itP.key) panelRoot.togglePin(itP.key)
+      }
     } else if (text === "s") {
-      var itS = notifListModel.get(notifListView.currentIndex)
-      if (itS && itS.key) {
-        if (itS.isSnoozed) panelRoot.wakeItem(itS.key)
-        else panelRoot.snoozeItem(itS.key, 3600)
+      var idxS = notifListView.currentIndex
+      if (idxS >= 0 && idxS < notifListModel.count) {
+        var itS = notifListModel.get(idxS)
+        if (itS && itS.key) {
+          if (itS.isSnoozed) panelRoot.wakeItem(itS.key)
+          else panelRoot.snoozeItem(itS.key, 3600)
+        }
       }
     } else if (text === "u") {
       if (panelRoot.undoVisible) panelRoot.performUndo()
@@ -978,9 +1133,9 @@ Item {
       var curCopy = notifListView.itemAtIndex(notifListView.currentIndex)
       if (curCopy && typeof curCopy.copyPrimaryText === "function") {
         var copied = curCopy.copyPrimaryText()
-        if (copied) {
+        if (copied && panelRoot.pendingDeletes.length === 0 && !panelRoot.undoVisible) {
           panelRoot.undoMessage = strings.t("copiedText")
-          panelRoot.undoAction = "info"
+          panelRoot.toastKind = "info"
           panelRoot.undoVisible = true
           undoTimer.restart()
         }
@@ -991,9 +1146,12 @@ Item {
         curOpen.openPrimaryLink()
       }
     } else if (text === "a") {
-      var itA = notifListModel.get(notifListView.currentIndex)
-      var fullA = itA && itA.key ? panelRoot.notifDataByKey[itA.key] : null
-      if (fullA && fullA.app) panelRoot.toggleGroup(fullA.app)
+      var idxA = notifListView.currentIndex
+      if (idxA >= 0 && idxA < notifListModel.count) {
+        var itA = notifListModel.get(idxA)
+        var fullA = itA && itA.key ? panelRoot.notifDataByKey[itA.key] : null
+        if (fullA && fullA.app) panelRoot.toggleGroup(fullA.app)
+      }
     } else if (text === " ") {
       if (panelRoot.hasMedia) panelRoot.toggleMediaPlayback()
     } else if (text === "g") {
@@ -1006,12 +1164,6 @@ Item {
       }
     } else if (text === "G") {
       panelRoot.jumpToLast()
-    } else if (modifiers & Qt.ControlModifier) {
-      if (text === "\u0004" || text === "d") {
-        panelRoot.scrollPage(5)
-      } else if (text === "\u0015" || text === "u") {
-        panelRoot.scrollPage(-5)
-      }
     }
   }
 
@@ -1020,7 +1172,6 @@ Item {
   // ===========================================================================
   ColumnLayout {
     anchors.fill: parent
-    Layout.maximumWidth: panelRoot.width
     spacing: Style.space(12)
 
     // ==================== SECTION 1: HEADER ====================
@@ -1632,6 +1783,14 @@ Item {
             anchors.bottomMargin: -Style.space(4)
             enabled: !!panelRoot.activeMediaPlayer && !!panelRoot.activeMediaPlayer.canSeek && Number(panelRoot.activeMediaPlayer.length || 0) > 0
             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onPositionChanged: function(mouse) {
+              if (!pressed || !panelRoot.activeMediaPlayer) return
+              var len = Number(panelRoot.activeMediaPlayer.length || 0)
+              if (len <= 0 || width <= 0) return
+              var t = Math.max(0, Math.min(1, mouse.x / width)) * len
+              panelRoot.activeMediaPlayer.position = t
+              panelRoot.mediaPosition = t
+            }
             onClicked: function(mouse) {
               if (!panelRoot.activeMediaPlayer || !panelRoot.activeMediaPlayer.canSeek) return
               var len = Number(panelRoot.activeMediaPlayer.length || 0)
@@ -1720,9 +1879,7 @@ Item {
             id: matchCountText
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: notifListModel.count === 1
-              ? "1 match"
-              : (notifListModel.count + " matches")
+            text: strings.tn("searchMatches", notifListModel.count).arg(notifListModel.count)
             font.family: Style.font.family
             font.pixelSize: Style.space(11)
             color: panelRoot.dimColor
@@ -1761,6 +1918,7 @@ Item {
 
     // ==================== SECTION 3: FILTER CHIPS ====================
     Flickable {
+      id: chipFlick
       Layout.fillWidth: true
       Layout.preferredWidth: 0
       implicitWidth: 0
@@ -1770,6 +1928,14 @@ Item {
       boundsBehavior: Flickable.StopAtBounds
       clip: true
       flickableDirection: Flickable.HorizontalFlick
+
+      WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(event) {
+          var d = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
+          chipFlick.contentX = Math.max(0, Math.min(Math.max(0, chipFlick.contentWidth - chipFlick.width), chipFlick.contentX - d))
+        }
+      }
 
       Row {
         id: chipRow
@@ -1819,22 +1985,22 @@ Item {
 
         Repeater {
           model: [
-            { name: "All", count: panelRoot.countAll },
-            { name: "Unread", count: panelRoot.countUnread },
-            { name: "Urgent", count: panelRoot.countUrgent },
-            { name: "Messages", count: panelRoot.countMessages },
-            { name: "Pinned", count: panelRoot.countPinned },
-            { name: "Snoozed", count: panelRoot.countSnoozed }
+            { id: "All", name: strings.t("filterAll"), count: panelRoot.countAll },
+            { id: "Unread", name: strings.t("filterUnread"), count: panelRoot.countUnread },
+            { id: "Urgent", name: strings.t("filterUrgent"), count: panelRoot.countUrgent },
+            { id: "Messages", name: strings.t("filterMessages"), count: panelRoot.countMessages },
+            { id: "Pinned", name: strings.t("filterPinned"), count: panelRoot.countPinned },
+            { id: "Snoozed", name: strings.t("filterSnoozed"), count: panelRoot.countSnoozed }
           ]
 
           Rectangle {
             height: Style.space(26)
             implicitWidth: chipInnerRow.implicitWidth + Style.space(16)
             radius: height / 2
-            color: panelRoot.activeFilter === modelData.name
+            color: panelRoot.activeFilter === modelData.id
               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
               : (chipMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.1) : panelRoot.subtleBg)
-            border.color: panelRoot.activeFilter === modelData.name ? Commons.Color.accent : panelRoot.subtleBorder
+            border.color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.subtleBorder
             border.width: 1
 
             Row {
@@ -1849,7 +2015,7 @@ Item {
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true
-                color: panelRoot.activeFilter === modelData.name ? Commons.Color.accent : panelRoot.foreground
+                color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.foreground
               }
 
               Rectangle {
@@ -1857,7 +2023,7 @@ Item {
                 width: countTxt.implicitWidth + Style.space(6)
                 height: Style.space(15)
                 radius: height / 2
-                color: panelRoot.activeFilter === modelData.name ? Commons.Color.accent : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
+                color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
 
                 Text {
                   id: countTxt
@@ -1867,7 +2033,7 @@ Item {
                   font.family: Style.font.family
                   font.pixelSize: Style.space(9)
                   font.bold: true
-                  color: panelRoot.activeFilter === modelData.name ? Commons.Color.background : panelRoot.foreground
+                  color: panelRoot.activeFilter === modelData.id ? Commons.Color.background : panelRoot.foreground
                 }
               }
             }
@@ -1878,7 +2044,7 @@ Item {
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: {
-                panelRoot.activeFilter = modelData.name
+                panelRoot.activeFilter = modelData.id
                 panelRoot.forceActiveFocus()
               }
             }
@@ -1936,16 +2102,6 @@ Item {
         onMovementEnded: readTimer.restart()
         onContentYChanged: readTimer.restart()
 
-        add: Transition {
-          NumberAnimation { property: "opacity"; from: 0; to: 1; duration: panelRoot.panelOpened ? Style.duration(140) : 0; easing.type: Easing.OutCubic }
-        }
-        remove: Transition {
-          NumberAnimation { property: "opacity"; to: 0; duration: panelRoot.panelOpened ? Style.duration(140) : 0; easing.type: Easing.OutCubic }
-        }
-        displaced: Transition {
-          NumberAnimation { properties: "y"; duration: panelRoot.panelOpened ? Style.duration(140) : 0; easing.type: Easing.OutCubic }
-        }
-
         section.property: "sectionName"
         section.delegate: Item {
           width: notifListView.width
@@ -1956,7 +2112,9 @@ Item {
             anchors.leftMargin: Style.space(4)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: section
+            text: section === "Needs attention" ? strings.t("sectionNeedsAttention")
+                : (section === "Today" ? strings.t("sectionToday")
+                : (section === "Earlier" ? strings.t("sectionEarlier") : section))
             font.family: Style.font.family
             font.pixelSize: Math.max(12, Style.font.caption)
             font.bold: true
@@ -1973,6 +2131,7 @@ Item {
           isPinned: model.isPinned
           isSnoozed: model.isSnoozed
           isGroupHeader: model.isGroupHeader
+          isGroupChild: model.isGroupChild
           groupExtraCount: model.groupExtraCount
           groupExpanded: model.groupExpanded
           nowSec: panelRoot.currentEpochSec
@@ -1982,6 +2141,7 @@ Item {
           }
 
           onDismissed: function(k) { panelRoot.dismissItem(k) }
+          onDismissGroupRequested: function(app, sec) { panelRoot.dismissGroup(app, sec) }
           onActionTriggered: function(k, actId) { panelRoot.triggerAction(k, actId) }
           onSnoozeRequested: function(k, sec) { panelRoot.snoozeItem(k, sec) }
           onWakeRequested: function(k) { panelRoot.wakeItem(k) }
@@ -2090,7 +2250,7 @@ Item {
         Item { Layout.fillWidth: true }
 
         Rectangle {
-          visible: panelRoot.undoAction !== "info"
+          visible: panelRoot.toastKind !== "info" && panelRoot.toastKind !== ""
           height: Style.space(24)
           implicitWidth: undoLabel.implicitWidth + Style.space(16)
           radius: Style.space(4)
@@ -2191,8 +2351,8 @@ Item {
               Text {
                 textFormat: Text.PlainText
                 text: panelRoot.userState.focusUntil > 0
-                  ? (panelRoot.formatRemainingDetailed(panelRoot.userState.focusUntil) + " • until " + panelRoot.formatExpiryClock(panelRoot.userState.focusUntil))
-                  : "Notifications muted until turned off"
+                  ? (panelRoot.formatRemainingDetailed(panelRoot.userState.focusUntil) + " • " + strings.t("untilClock").arg(panelRoot.formatExpiryClock(panelRoot.userState.focusUntil)))
+                  : strings.t("focusMutedUntilOff")
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption - 2
                 color: Commons.Color.urgent
@@ -2207,7 +2367,7 @@ Item {
           model: [
             { label: strings.t("for30Mins"), sec: 1800 },
             { label: strings.t("for1Hour"), sec: 3600 },
-            { label: strings.t("untilTomorrow"), sec: Math.max(60, Model.getTomorrowSec() - Math.floor(Date.now() / 1000)) },
+            { label: strings.t("untilTomorrow"), sec: -2 },
             { label: strings.t("untilTurnedOff"), sec: 0 }
           ]
 
@@ -2218,10 +2378,8 @@ Item {
             scale: fOptMouse.pressed ? 0.96 : 1.0
             Behavior on scale { NumberAnimation { duration: Style.duration(60) } }
 
-            readonly property bool isCurrentChoice: {
-              if (!panelRoot.dndActive) return false
-              return panelRoot.userState.focusPreset === String(modelData.sec)
-            }
+            readonly property bool isCurrentChoice: panelRoot.dndActive
+              && panelRoot.userState.focusPreset === (modelData.sec === -2 ? "tomorrow" : String(modelData.sec))
 
             color: fOptMouse.pressed
               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.3)
@@ -2260,7 +2418,7 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: panelRoot.setFocusDuration(modelData.sec)
+              onClicked: panelRoot.setFocusPreset(modelData.sec)
             }
           }
         }

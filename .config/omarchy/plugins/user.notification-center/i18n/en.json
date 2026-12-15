@@ -72,5 +72,27 @@
   "clipboard": "Clipboard",
   "mute": "Mute",
   "unmuteAudio": "Unmute",
-  "copiedText": "Copied to clipboard"
+  "copiedText": "Copied to clipboard",
+  "dismiss": "Dismiss",
+  "dismissAllCount": "Dismiss all %1",
+  "filterAll": "All",
+  "filterUnread": "Unread",
+  "filterUrgent": "Urgent",
+  "filterMessages": "Messages",
+  "filterPinned": "Pinned",
+  "filterSnoozed": "Snoozed",
+  "sectionNeedsAttention": "Needs attention",
+  "sectionToday": "Today",
+  "sectionEarlier": "Earlier",
+  "mutedApp": "Muted %1",
+  "searchMatches": {
+    "one": "%1 match",
+    "other": "%1 matches"
+  },
+  "expired": "expired",
+  "minsLeft": "%1m left",
+  "hoursLeft": "%1h left",
+  "hoursMinsLeft": "%1h %2m left",
+  "untilClock": "until %1",
+  "focusMutedUntilOff": "Notifications muted until turned off"
 }

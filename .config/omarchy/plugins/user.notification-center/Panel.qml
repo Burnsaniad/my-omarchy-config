@@ -16,31 +16,33 @@ Panel {
   manageIpc: true
 
   property var notifications: []
+  property bool notificationsComplete: false
+  property var panelUserState: Model.defaultUserState()
+  property int tickSec: Math.floor(Date.now() / 1000)
   property bool dndActive: false
+  property bool liveReady: false
+  property bool historyReady: false
 
-  readonly property int unreadCount: {
-    var count = 0
-    var userState = notifPanel.userState
-    var nowSec = Math.floor(Date.now() / 1000)
-    for (var i = 0; i < notifications.length; i++) {
-      var it = notifications[i]
-      if (!Model.isCleared(userState, it) && !Model.isRead(userState, it.key) && !Model.isSnoozed(userState, it.key, nowSec) && !Model.isMuted(userState, it.app) &&
-          !notifPanel.committedDeletes[it.key] && !notifPanel.pendingDeletesMap[it.key]) {
-        count++
-      }
-    }
-    return count
-  }
+  readonly property int unreadCount: Model.computeUnreadCount(
+    notifications,
+    panelUserState,
+    tickSec,
+    Object.assign({}, notifPanel.committedDeletes, notifPanel.pendingDeletesMap)
+  )
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dimColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.65)
   readonly property string manageScript: decodeURIComponent(Qt.resolvedUrl("manage.py").toString().replace(/^file:\/\//, ""))
 
   function updateNotifications() {
+    if (!liveReady || !historyReady) return
     try {
-      root.notifications = Model.parseNotifications(liveFile.text(), historyFile.text())
+      var r = Model.parseNotificationsChecked(liveFile.text(), historyFile.text())
+      if (!r.complete && root.notifications.length > 0) return
+      root.notifications = r.items
+      root.notificationsComplete = r.complete
     } catch (e) {
-      root.notifications = []
+      // keep the last good list
     }
   }
 
@@ -62,6 +64,7 @@ Panel {
     liveFile.reload()
     historyFile.reload()
     quietFile.reload()
+    userStateFile.reload()
   }
 
   function toggleDnd() {
@@ -101,7 +104,8 @@ Panel {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: notifDebounceTimer.restart()
+    onLoaded: { root.historyReady = true; notifDebounceTimer.restart() }
+    onLoadFailed: { root.historyReady = true; notifDebounceTimer.restart() }
   }
 
   FileView {
@@ -110,7 +114,8 @@ Panel {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: notifDebounceTimer.restart()
+    onLoaded: { root.liveReady = true; notifDebounceTimer.restart() }
+    onLoadFailed: { root.liveReady = true; notifDebounceTimer.restart() }
   }
 
   FileView {
@@ -120,6 +125,37 @@ Panel {
     printErrors: false
     onFileChanged: reload()
     onLoaded: root.updateQuiet()
+    onLoadFailed: root.dndActive = false
+  }
+
+  FileView {
+    id: userStateFile
+    path: root.stateDir + "/user-state.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.panelUserState = Model.parseUserState(userStateFile.text())
+    onLoadFailed: root.panelUserState = Model.defaultUserState()
+  }
+
+  Timer {
+    interval: 30000
+    running: true
+    repeat: true
+    onTriggered: root.tickSec = Math.floor(Date.now() / 1000)
+  }
+
+  Timer {
+    interval: 15000
+    running: root.dndActive
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: {
+      var st = Model.parseUserState(userStateFile.text())
+      if (st.focusUntil > 0 && Math.floor(Date.now() / 1000) >= st.focusUntil) {
+        Quickshell.execDetached(["python3", root.manageScript, "set-focus", "--", "-1"])
+      }
+    }
   }
 
   // Periodic refresh while panel is open to reconcile snoozed expiry and time updates
@@ -230,6 +266,7 @@ Panel {
         panelOpened: root.opened
         dndActive: root.dndActive
         rawNotifications: root.notifications
+        notificationsComplete: root.notificationsComplete
         onCloseRequested: root.close()
       }
     }

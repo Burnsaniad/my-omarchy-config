@@ -10,12 +10,11 @@ function extractVerificationCode(summary, body) {
   var text = (summary || "") + " " + (body || "")
   if (!text.trim()) return ""
 
-  // 1. Look for code keywords followed by 4-8 digits or 3-4 digits + hyphen/space + 3-4 digits or G-digits
-  var m1 = text.match(/(?:code|otp|pin|token|verification|verify|password|auth|login|confirmation)[^0-9\n]{0,25}\b(?:G-)?([0-9]{3,4}[- ]?[0-9]{3,4}|[0-9]{4,8})\b/i)
+  // Require word boundaries and a code-ish noun to avoid false positives
+  var m1 = text.match(/\b(?:code|otp|passcode|pin)\b[^0-9\n]{0,25}\b(?:G-)?([0-9]{3}[- ]?[0-9]{3}|[0-9]{4,8})\b/i)
   if (m1 && m1[1]) return m1[1].replace(/[- ]/g, "")
 
-  // 2. Look for digits followed by code keywords
-  var m2 = text.match(/\b(?:G-)?([0-9]{3,4}[- ]?[0-9]{3,4}|[0-9]{4,8})\b[^0-9\n]{0,25}\b(?:is your|is the)?\s*(?:code|otp|pin|token|verification|confirmation)/i)
+  var m2 = text.match(/\b(?:G-)?([0-9]{3}[- ]?[0-9]{3}|[0-9]{4,8})\b[^0-9\n]{0,25}\b(?:is your |is the )?(?:verification |security |login |confirmation )?(?:code|otp|passcode|pin)\b/i)
   if (m2 && m2[1]) return m2[1].replace(/[- ]/g, "")
 
   return ""
@@ -23,24 +22,24 @@ function extractVerificationCode(summary, body) {
 
 function sanitizeUrl(url) {
   if (!url || typeof url !== "string") return ""
-  var trimmed = url.trim()
-  if (/^https?:\/\/(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[^\s<>"'{}|\\^`]+(?:\.[^\s<>"'{}|\\^`]+)+)(?::\d+)?(?:\/[^\s<>"'{}|\\`]*)?/i.test(trimmed)) {
-    var openCount = (trimmed.match(/\(/g) || []).length
-    var closeCount = (trimmed.match(/\)/g) || []).length
-    if (closeCount > openCount) {
-      trimmed = trimmed.replace(/[.,;:!)]+$/, "")
-    } else {
-      trimmed = trimmed.replace(/[.,;:!]+$/, "")
-    }
-    return trimmed
+  var t = url.trim()
+  if (/[\s<>"'{}|\\^`\u0000-\u001f]/.test(t)) return ""
+  t = t.replace(/[.,;:!?]+$/, "")
+  while (t.slice(-1) === ")" &&
+         (t.match(/\)/g) || []).length > (t.match(/\(/g) || []).length) {
+    t = t.slice(0, -1)
   }
-  return ""
+  var m = t.match(/^https?:\/\/([^\/?#]+)(?:[\/?#].*)?$/i)
+  if (!m) return ""
+  // host[:port] only: rejects user@host spoofing
+  if (!/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9\u00a1-\uffff-]+(?:\.[a-z0-9\u00a1-\uffff-]+)+)(?::\d{1,5})?$/i.test(m[1])) return ""
+  return t
 }
 
 function extractUrl(summary, body) {
   var text = (summary || "") + " " + (body || "")
   if (!text.trim()) return ""
-  var m = text.match(/\bhttps?:\/\/(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[^\s<>"'{}|\\^`]+(?:\.[^\s<>"'{}|\\^`]+)+)(?::\d+)?(?:\/[^\s<>"'{}|\\`]*)?/i)
+  var m = text.match(/\bhttps?:\/\/[^\s<>"'{}|\\^`]+/i)
   if (m && m[0]) {
     return sanitizeUrl(m[0])
   }
@@ -51,16 +50,20 @@ function extractUrl(summary, body) {
 // 2. PARSING & ACTIONS NORMALIZATION
 // -----------------------------------------------------------------------------
 
-function parseList(text) {
-  if (!text || typeof text !== "string") return []
-  var trimmed = text.trim()
-  if (!trimmed || trimmed === "[]") return []
+function parseListChecked(text) {
+  if (!text || typeof text !== "string") return { ok: true, list: [] }
+  var t = text.trim()
+  if (!t || t === "[]") return { ok: true, list: [] }
   try {
-    var parsed = JSON.parse(trimmed)
-    return Array.isArray(parsed) ? parsed : []
+    var p = JSON.parse(t)
+    return Array.isArray(p) ? { ok: true, list: p } : { ok: false, list: [] }
   } catch (e) {
-    return []
+    return { ok: false, list: [] }
   }
+}
+
+function parseList(text) {
+  return parseListChecked(text).list
 }
 
 function parseActions(raw) {
@@ -142,11 +145,7 @@ function isMessageApp(item) {
   return false
 }
 
-function supportsReply(item) {
-  return isMessageApp(item)
-}
-
-function getCardActions(item) {
+function getCardActions(item, t) {
   if (!item) {
     return { direct: [], more: [], total: 0 }
   }
@@ -157,23 +156,28 @@ function getCardActions(item) {
   // 1. Smart Verification Code action
   var code = extractVerificationCode(item.summary, item.body)
   if (code) {
-    var codeAction = { id: "smart_copy_code", label: "Copy " + code, kind: "code", value: code }
+    var codeLabel = t ? t("copyCode", { code: code }) : ("Copy " + code)
+    var codeAction = { id: "smart_copy_code", label: codeLabel, kind: "code", value: code }
     all.push(codeAction)
     seenLabels[codeAction.label] = true
   }
 
   // 2. Smart URL action
-  var url = extractUrl(item.summary, item.body) || item.link
+  var url = extractUrl(item.summary, item.body) || sanitizeUrl(item.link)
   if (url) {
-    var urlAction = { id: "smart_open_url", label: "Open link", kind: "url", value: url }
+    var hostMatch = url.match(/^https?:\/\/([^\/?#]+)/i)
+    var host = hostMatch ? hostMatch[1] : ""
+    var urlLabel = host ? (t ? t("openApp", { app: host }) : ("Open " + host)) : (t ? t("openLink") : "Open link")
+    var urlAction = { id: "smart_open_url", label: urlLabel, kind: "url", value: url, host: host }
     all.push(urlAction)
     seenLabels[urlAction.label] = true
   }
 
-  // 3. Real notification actions
+  // 3. Real notification actions (only executable ones with argv, default, or exec_)
   var realActions = parseActions(item)
   for (var i = 0; i < realActions.length; i++) {
     var act = realActions[i]
+    if (!act.argv && act.id !== "default" && String(act.id).indexOf("exec_") !== 0) continue
     if (!seenLabels[act.label]) {
       all.push(act)
       seenLabels[act.label] = true
@@ -183,7 +187,8 @@ function getCardActions(item) {
   // 4. Default App focus action if no actions and has valid app
   var appName = (item.app || "").trim()
   if (all.length === 0 && appName && appName !== "notify-send" && appName !== "System") {
-    var appAction = { id: "default_open_app", label: "Open " + appName, kind: "app", value: appName }
+    var appLabel = t ? t("openApp", { app: appName }) : ("Open " + appName)
+    var appAction = { id: "default_open_app", label: appLabel, kind: "app", value: appName }
     all.push(appAction)
     seenLabels[appAction.label] = true
   }
@@ -231,6 +236,14 @@ function extractImagePreview(raw) {
   return ""
 }
 
+var _firstSeen = Object.create(null)
+
+function _normalizeTs(v) {
+  v = Number(v)
+  if (!isFinite(v) || v <= 0) return 0
+  return v > 1e11 ? Math.floor(v / 1000) : v
+}
+
 function normalizeItem(raw, isLive) {
   if (!raw || typeof raw !== "object") return null
   var key = String(raw.key || "").trim()
@@ -244,9 +257,11 @@ function normalizeItem(raw, isLive) {
   var senderPid = Number(raw.senderPid || 0)
   if (!isFinite(senderPid) || senderPid < 0) senderPid = 0
   var urgency = typeof raw.urgency === "number" ? raw.urgency : 1
-  var ts = (typeof raw.ts === "number" && raw.ts > 0) ? raw.ts
-         : (typeof raw.closed_ts === "number" && raw.closed_ts > 0) ? raw.closed_ts
-         : (isLive ? (Date.now() / 1000) : 0)
+  var ts = _normalizeTs(raw.ts) || _normalizeTs(raw.closed_ts)
+  if (!ts && isLive) {
+    if (Object.keys(_firstSeen).length > 2000) _firstSeen = Object.create(null)
+    ts = _firstSeen[key] || (_firstSeen[key] = Math.floor(Date.now() / 1000))
+  }
   var execArgv = String(raw.execArgv || "")
   var link = String(raw.link || "")
 
@@ -258,7 +273,6 @@ function normalizeItem(raw, isLive) {
   else if (raw.hints && typeof raw.hints["x-canonical-progress"] === "number") progress = raw.hints["x-canonical-progress"]
 
   var eta = String(raw.eta || (raw.hints && raw.hints["eta"]) || "")
-  var hasReply = raw.hasReply === true || (raw.hints && raw.hints["inline-reply"] === true)
   var image = extractImagePreview(raw)
 
   return {
@@ -278,27 +292,26 @@ function normalizeItem(raw, isLive) {
     link: link,
     progress: progress,
     eta: eta,
-    hasReply: hasReply,
     isLive: !!isLive
   }
 }
 
-function parseNotifications(liveText, historyText) {
-  var liveList = parseList(liveText)
-  var historyList = parseList(historyText)
+function parseNotificationsChecked(liveText, historyText) {
+  var live = parseListChecked(liveText)
+  var hist = parseListChecked(historyText)
   var out = []
   var seenKeys = Object.create(null)
 
-  for (var i = 0; i < liveList.length; i++) {
-    var item = normalizeItem(liveList[i], true)
+  for (var i = 0; i < live.list.length; i++) {
+    var item = normalizeItem(live.list[i], true)
     if (item && !seenKeys[item.key]) {
       seenKeys[item.key] = true
       out.push(item)
     }
   }
 
-  for (var j = 0; j < historyList.length; j++) {
-    var hItem = normalizeItem(historyList[j], false)
+  for (var j = 0; j < hist.list.length; j++) {
+    var hItem = normalizeItem(hist.list[j], false)
     if (hItem && !seenKeys[hItem.key]) {
       seenKeys[hItem.key] = true
       out.push(hItem)
@@ -309,7 +322,11 @@ function parseNotifications(liveText, historyText) {
     return (b.ts || 0) - (a.ts || 0)
   })
 
-  return out
+  return { items: out, complete: live.ok && hist.ok }
+}
+
+function parseNotifications(liveText, historyText) {
+  return parseNotificationsChecked(liveText, historyText).items
 }
 
 // -----------------------------------------------------------------------------
@@ -320,6 +337,7 @@ function defaultUserState() {
   return {
     pinned: {},
     snoozed: {},
+    wokeAt: {},
     mutedApps: {},
     readKeys: {},
     deletedKeys: {},
@@ -333,17 +351,18 @@ function parseUserState(text) {
   if (!text || typeof text !== "string") return defaultUserState()
   try {
     var s = JSON.parse(text)
-    if (s && typeof s === "object") {
-      return {
-        pinned: (s.pinned && typeof s.pinned === "object" && s.pinned !== null) ? s.pinned : {},
-        snoozed: (s.snoozed && typeof s.snoozed === "object" && s.snoozed !== null) ? s.snoozed : {},
-        mutedApps: (s.mutedApps && typeof s.mutedApps === "object" && s.mutedApps !== null) ? s.mutedApps : {},
-        readKeys: (s.readKeys && typeof s.readKeys === "object" && s.readKeys !== null) ? s.readKeys : {},
-        deletedKeys: (s.deletedKeys && typeof s.deletedKeys === "object" && s.deletedKeys !== null) ? s.deletedKeys : {},
-        clearedBefore: Number(s.clearedBefore || 0),
-        focusUntil: Number(s.focusUntil || 0),
-        focusPreset: String(s.focusPreset || "")
-      }
+    if (s && typeof s === "object" && !Array.isArray(s)) {
+      var out = Object.assign({}, s)
+      out.pinned = (s.pinned && typeof s.pinned === "object") ? s.pinned : {}
+      out.snoozed = (s.snoozed && typeof s.snoozed === "object") ? s.snoozed : {}
+      out.wokeAt = (s.wokeAt && typeof s.wokeAt === "object") ? s.wokeAt : {}
+      out.mutedApps = (s.mutedApps && typeof s.mutedApps === "object") ? s.mutedApps : {}
+      out.readKeys = (s.readKeys && typeof s.readKeys === "object") ? s.readKeys : {}
+      out.deletedKeys = (s.deletedKeys && typeof s.deletedKeys === "object") ? s.deletedKeys : {}
+      out.clearedBefore = Number(s.clearedBefore || 0)
+      out.focusUntil = Number(s.focusUntil || 0)
+      out.focusPreset = String(s.focusPreset || "")
+      return out
     }
   } catch(e) {}
   return defaultUserState()
@@ -388,6 +407,7 @@ function isDeleted(state, key) {
 function isCleared(state, item) {
   if (!item || !item.key) return false
   if (isDeleted(state, item.key)) return true
+  if (isPinned(state, item.key)) return false
   if (state && Number(state.clearedBefore) > 0) {
     var itemTs = Number(item.ts || 0)
     if (itemTs <= Number(state.clearedBefore)) return true
@@ -407,13 +427,13 @@ function isSameDay(ts1, ts2) {
          d1.getDate() === d2.getDate()
 }
 
-function classifySection(item, state) {
+function classifySection(item, state, nowSec) {
   var pinned = isPinned(state, item.key)
   if (pinned || item.urgency === 2) {
     return "Needs attention"
   }
-  var nowSec = Date.now() / 1000
-  if (isSameDay(item.ts, nowSec)) {
+  var now = nowSec || (Date.now() / 1000)
+  if (isSameDay(item.ts, now)) {
     return "Today"
   }
   return "Earlier"
@@ -438,7 +458,6 @@ function filterNotifications(items, state, activeFilter, searchQuery, nowSec, un
     if (isCleared(state, item)) continue
 
     var currentlySnoozed = isSnoozed(state, item.key, nowSec)
-    var snoozeExpired = !currentlySnoozed && (state && state.snoozed && state.snoozed[item.key] && Number(state.snoozed[item.key]) <= nowSec)
 
     // Snoozed chip filter handling
     if (activeFilter === "Snoozed") {
@@ -457,14 +476,13 @@ function filterNotifications(items, state, activeFilter, searchQuery, nowSec, un
       if (!inApp && !inSum && !inBody) continue
     }
 
-    // Determine read status: expired snooze returns as unread
-    var read = snoozeExpired ? false : isRead(state, item.key)
+    var read = isRead(state, item.key)
     var pinned = isPinned(state, item.key)
 
     // Unread filter handling: respects unreadAtOpen snapshot so items don't vanish while open
     if (activeFilter === "Unread") {
       var wasUnreadAtOpen = unreadAtOpen && Boolean(unreadAtOpen[item.key])
-      if (read && !wasUnreadAtOpen && !snoozeExpired) continue
+      if (read && !wasUnreadAtOpen) continue
     } else if (activeFilter === "Urgent") {
       if (item.urgency !== 2) continue
     } else if (activeFilter === "Messages") {
@@ -475,11 +493,11 @@ function filterNotifications(items, state, activeFilter, searchQuery, nowSec, un
 
     // Attach section property for ListView
     var clone = Object.assign({}, item)
-    clone.sectionName = classifySection(item, state)
+    clone.sectionName = classifySection(item, state, nowSec)
     clone.isRead = read
     clone.isPinned = pinned
     clone.isSnoozed = currentlySnoozed
-    clone.effectiveTs = snoozeExpired ? Math.max(item.ts || 0, Number(state.snoozed[item.key])) : (item.ts || 0)
+    clone.effectiveTs = Math.max(item.ts || 0, Number((state && state.wokeAt && state.wokeAt[item.key]) || 0))
     out.push(clone)
   }
 
@@ -535,11 +553,17 @@ function groupNotifications(items, expandedApps) {
           leader.groupExtraCount = totalForApp - 1
           leader.groupExpanded = isExpanded
           out.push(leader)
-        } else if (expandedApps[appName]) {
-          var child = Object.assign({}, it)
-          child.isGroupHeader = false
-          child.isGroupChild = true
-          out.push(child)
+
+          if (isExpanded) {
+            for (var k = j + 1; k < secItems.length; k++) {
+              if ((secItems[k].app || "Other") === appName) {
+                var child = Object.assign({}, secItems[k])
+                child.isGroupHeader = false
+                child.isGroupChild = true
+                out.push(child)
+              }
+            }
+          }
         }
       } else {
         out.push(it)
@@ -550,13 +574,14 @@ function groupNotifications(items, expandedApps) {
   return out
 }
 
-function computeUnreadCount(notifications, userState, nowSec) {
+function computeUnreadCount(notifications, userState, nowSec, hiddenKeys) {
   if (!notifications || !userState) return 0
   nowSec = nowSec || (Date.now() / 1000)
+  hiddenKeys = hiddenKeys || {}
   var count = 0
   for (var i = 0; i < notifications.length; i++) {
     var it = notifications[i]
-    if (!it) continue
+    if (!it || hiddenKeys[it.key]) continue
     if (!isCleared(userState, it) && !isRead(userState, it.key) && !isSnoozed(userState, it.key, nowSec) && !isMuted(userState, it.app)) {
       count++
     }
@@ -566,41 +591,48 @@ function computeUnreadCount(notifications, userState, nowSec) {
 
 function getTomorrowSec() {
   var d = new Date()
-  d.setDate(d.getDate() + 1)
-  d.setHours(8, 0, 0, 0)
-  return Math.floor(d.getTime() / 1000)
+  var t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 8, 0, 0, 0)
+  if (t.getTime() <= d.getTime()) t.setDate(t.getDate() + 1)
+  return Math.floor(t.getTime() / 1000)
 }
 
-function formatRelativeTime(ts, nowSec) {
+function formatRelativeTime(ts, nowSec, t) {
   if (!ts) return ""
   var now = (typeof nowSec === "number" && nowSec > 0) ? nowSec : (Date.now() / 1000)
   var diff = Math.max(0, Math.floor(now - ts))
-  if (diff < 45) return "Just now"
-  if (diff < 3600) return Math.floor(diff / 60) + "m ago"
-  if (diff < 86400) return Math.floor(diff / 3600) + "h ago"
-  return Math.floor(diff / 86400) + "d ago"
+  if (diff < 45) return t ? t("justNow") : "Just now"
+  if (diff < 3600) {
+    var m = Math.floor(diff / 60)
+    return t ? t("minutesAgo", { count: m }) : (m + "m ago")
+  }
+  if (diff < 86400) {
+    var h = Math.floor(diff / 3600)
+    return t ? t("hoursAgo", { count: h }) : (h + "h ago")
+  }
+  var d = Math.floor(diff / 86400)
+  return t ? t("daysAgo", { count: d }) : (d + "d ago")
 }
 
 function iconGlyphFor(item) {
   if (!item) return "\uf0f3"
   if (item.glyph && item.glyph.length > 0) return item.glyph
 
-  var name = (item.app + " " + item.appIcon + " " + item.summary).toLowerCase()
-  if (name.indexOf("chrome") >= 0 || name.indexOf("chromium") >= 0 || name.indexOf("browser") >= 0) return "\udb80\udeaf"
-  if (name.indexOf("kitty") >= 0 || name.indexOf("foot") >= 0 || name.indexOf("terminal") >= 0 || name.indexOf("alacritty") >= 0) return "\ue795"
-  if (name.indexOf("code") >= 0 || name.indexOf("vsc") >= 0) return "\udb82\ude1e"
-  if (name.indexOf("git") >= 0) return "\uf09b"
-  if (name.indexOf("wifi") >= 0 || name.indexOf("network") >= 0) return "\udb81\udda9"
-  if (name.indexOf("bluetooth") >= 0) return "\udb80\udcb0"
-  if (name.indexOf("audio") >= 0 || name.indexOf("volume") >= 0 || name.indexOf("sound") >= 0) return "\udb81\udd7e"
-  if (name.indexOf("music") >= 0 || name.indexOf("spotify") >= 0) return "\udb81\udf5a"
-  if (name.indexOf("slack") >= 0) return "\udb80\udf31"
-  if (name.indexOf("discord") >= 0) return "\udb80\ude7c"
-  if (name.indexOf("telegram") >= 0) return "\udb81\uddfe"
-  if (name.indexOf("update") >= 0) return "\uf021"
-  if (name.indexOf("fingerprint") >= 0) return "\udb80\ude37"
-  if (name.indexOf("keybinding") >= 0 || name.indexOf("keyboard") >= 0) return "\uf11c"
-  if (name.indexOf("agent") >= 0) return "\udb81\udea9"
+  var name = ((item.app || "") + " " + (item.appIcon || "")).toLowerCase()
+  if (/\b(chrome|chromium|browser)\b/.test(name)) return "\udb80\udeaf"
+  if (/\b(kitty|foot|terminal|alacritty)\b/.test(name)) return "\ue795"
+  if (/\b(code|vscode|vscodium)\b/.test(name)) return "\udb82\ude1e"
+  if (/\bgit\b/.test(name)) return "\uf09b"
+  if (/\b(wifi|network)\b/.test(name)) return "\udb81\udda9"
+  if (/\bbluetooth\b/.test(name)) return "\udb80\udcb0"
+  if (/\b(audio|volume|sound)\b/.test(name)) return "\udb81\udd7e"
+  if (/\b(music|spotify)\b/.test(name)) return "\udb81\udf5a"
+  if (/\bslack\b/.test(name)) return "\udb80\udf31"
+  if (/\bdiscord\b/.test(name)) return "\udb80\ude7c"
+  if (/\btelegram\b/.test(name)) return "\udb81\uddfe"
+  if (/\bupdate\b/.test(name)) return "\uf021"
+  if (/\bfingerprint\b/.test(name)) return "\udb80\ude37"
+  if (/\b(keybinding|keyboard)\b/.test(name)) return "\uf11c"
+  if (/\bagent\b/.test(name)) return "\udb81\udea9"
 
   return "\uf0f3"
 }

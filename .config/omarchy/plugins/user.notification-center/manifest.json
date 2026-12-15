@@ -16,20 +16,6 @@
     "description": "Notification history and control center panel",
     "category": "Status",
     "allowMultiple": false,
-    "defaultSection": "right",
-    "defaults": {
-      "iconSize": 18
-    },
-    "schema": [
-      {
-        "key": "iconSize",
-        "type": "integer",
-        "label": "Icon size",
-        "min": 10,
-        "max": 24,
-        "step": 1,
-        "defaultValue": 18
-      }
-    ]
+    "defaultSection": "right"
   }
 }
