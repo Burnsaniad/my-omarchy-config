@@ -42,6 +42,14 @@ hl.bind("SUPER + ALT + K", hl.dsp.window.swap({ direction = "u" }), { descriptio
 hl.bind("SUPER + ALT + J", hl.dsp.window.swap({ direction = "d" }), { description = "Swap window down" })
 
 -- =========================================================
+-- VIM-STYLE MOVE WINDOW TO MONITOR (Super + Ctrl + Shift + H/J/K/L)
+-- =========================================================
+o.bind("SUPER + CTRL + SHIFT + H", "Move window to left monitor", o.workspaces.move_window_to_monitor("l"))
+o.bind("SUPER + CTRL + SHIFT + L", "Move window to right monitor", o.workspaces.move_window_to_monitor("r"))
+o.bind("SUPER + CTRL + SHIFT + K", "Move window to up monitor", o.workspaces.move_window_to_monitor("u"))
+o.bind("SUPER + CTRL + SHIFT + J", "Move window to down monitor", o.workspaces.move_window_to_monitor("d"))
+
+-- =========================================================
 -- SPLIT CONTROLS (Moved to Super+Y because Super+J is Vim focus)
 -- =========================================================
 hl.unbind("SUPER + Y")
