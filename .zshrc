@@ -284,6 +284,7 @@ fi
 
 # ── Navigation & Listing ─────────────────────────────────────────────────────
 alias l='eza -la --group-directories-first --icons=auto'
+alias grep='rg'
 
 # ── Editor ───────────────────────────────────────────────────────────────────
 alias vim='nvim'
@@ -292,7 +293,6 @@ alias vi='nvim'
 # ── Utilities ────────────────────────────────────────────────────────────────
 alias fs='fastfetch'
 alias cat='bat --style=auto'
-alias grep='grep --color=auto'
 alias cp='cp -iv'
 alias mv='mv -iv'
 alias rm='rm -Iv'
