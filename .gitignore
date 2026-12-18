@@ -5,4 +5,5 @@ plugins/*/build/
 *.so
 *.log
 *.bak
+chgh/chgh
 

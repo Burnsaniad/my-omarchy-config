@@ -138,6 +138,23 @@ if [[ -d "$HOME/.local/src/hypr-zoom-pan" ]]; then
   fi
 fi
 
+# Build and install chgh (GitHub account switcher TUI)
+if [[ -d "$DOTFILES_DIR/chgh" ]]; then
+  if command -v go >/dev/null 2>&1; then
+    info "Building and installing chgh..."
+    if make -C "$DOTFILES_DIR/chgh" install >/dev/null 2>&1; then
+      ok "Built and installed chgh -> $HOME/.local/bin/chgh"
+    else
+      warn "chgh build failed; run 'make -C $DOTFILES_DIR/chgh install' later."
+    fi
+  elif [[ -x "$DOTFILES_DIR/chgh/chgh" ]]; then
+    install -m 755 "$DOTFILES_DIR/chgh/chgh" "$HOME/.local/bin/chgh"
+    ok "Installed prebuilt chgh -> $HOME/.local/bin/chgh"
+  else
+    warn "Go not found; skipping chgh build."
+  fi
+fi
+
 # Enable Omarchy shell plugin if running on Omarchy
 if command -v omarchy >/dev/null 2>&1; then
   info "Rescanning Omarchy shell plugins..."
