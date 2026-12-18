@@ -22,24 +22,44 @@ cd ~/Work/my-config
 
 ---
 
-## 📂 Managed Configurations
+## 📂 Repository Structure & Managed Configurations
+
+```text
+my-config/
+├── shell/     # Zsh, Powerlevel10k, and completions (~/)
+├── config/    # XDG configurations (~/.config/)
+├── bin/       # User executables (~/.local/bin/)
+├── tools/     # Built tools & native plugins (chgh, hypr-zoom-pan)
+├── docs/      # Setup guides & reference docs
+└── install.sh # Automated symlink/copy installer
+```
 
 | Source in repository | Destination in `$HOME` | Purpose |
 | :--- | :--- | :--- |
-| [`.zshrc`](.zshrc) | `~/.zshrc` | Cleaned, optimized Zsh configuration (Zinit, plugins, aliases, prompt) |
-| [`.p10k.zsh`](.p10k.zsh) | `~/.p10k.zsh` | Powerlevel10k theme configuration |
-| [`.config/hypr/`](.config/hypr/) | `~/.config/hypr/` | Omarchy Hyprland Lua config (bindings, monitors, look & feel, inputs) |
-| [`.config/omarchy/plugins/user.calendar-panel/`](.config/omarchy/plugins/user.calendar-panel/) | `~/.config/omarchy/plugins/user.calendar-panel/` | Floating status bar & calendar popup panel with month grid, agenda, timer, and focus |
-| [`.config/omarchy/plugins/user.notification-center/`](.config/omarchy/plugins/user.notification-center/) | `~/.config/omarchy/plugins/user.notification-center/` | SwayNC-inspired Notification Center & Quick Controls shell plugin |
-| [`.config/omarchy/plugins/io.github.shrobin13.global-window-tree/`](.config/omarchy/plugins/io.github.shrobin13.global-window-tree/) | `~/.config/omarchy/plugins/io.github.shrobin13.global-window-tree/` | Keyboard-driven cross-monitor window tree overlay |
+| [`shell/.zshrc`](shell/.zshrc) | `~/.zshrc` | Cleaned, optimized Zsh configuration (Zinit, plugins, aliases, prompt) |
+| [`shell/.p10k.zsh`](shell/.p10k.zsh) | `~/.p10k.zsh` | Powerlevel10k theme configuration |
+| [`shell/zfunc/_download`](shell/zfunc/_download) | `~/.zfunc/_download` | Autoloaded Zsh completions for `download` |
+| [`config/git/config`](config/git/config) | `~/.config/git/config` | Git aliases, diff, rebase, and rerere defaults |
+| [`config/hypr/`](config/hypr/) | `~/.config/hypr/` | Omarchy Hyprland Lua config (bindings, monitors, look & feel, inputs, zoom) |
+| [`config/kitty/kitty.conf`](config/kitty/kitty.conf) | `~/.config/kitty/kitty.conf` | Kitty terminal font, padding, and cursor trail |
+| [`config/mimeapps.list`](config/mimeapps.list) | `~/.config/mimeapps.list` | Default MIME/URI handlers (browser, editor, etc.) |
+| [`config/mise/config.toml`](config/mise/config.toml) | `~/.config/mise/config.toml` | Mise global toolchains (`biome`, `go`, `node`, `opencode`) |
+| [`config/nvim/lazyvim.json`](config/nvim/lazyvim.json) | `~/.config/nvim/lazyvim.json` | LazyVim enabled extras |
+| [`config/omarchy/shell.json`](config/omarchy/shell.json) | `~/.config/omarchy/shell.json` | Omarchy bar layout, dock pins, idle timers, and enabled plugins |
+| [`config/omarchy/plugins/user.calendar-panel/`](config/omarchy/plugins/user.calendar-panel/) | `~/.config/omarchy/plugins/user.calendar-panel/` | Calendar popup panel with month grid, agenda, timer, and focus |
+| [`config/omarchy/plugins/user.notification-center/`](config/omarchy/plugins/user.notification-center/) | `~/.config/omarchy/plugins/user.notification-center/` | SwayNC-inspired Notification Center & Quick Controls shell plugin |
+| [`config/omarchy/plugins/user.system-stats/`](config/omarchy/plugins/user.system-stats/) | `~/.config/omarchy/plugins/user.system-stats/` | Live CPU, GPU, memory, temp, and network bar widget |
+| [`config/omarchy/plugins/io.github.shrobin13.global-window-tree/`](config/omarchy/plugins/io.github.shrobin13.global-window-tree/) | `~/.config/omarchy/plugins/io.github.shrobin13.global-window-tree/` | Keyboard-driven cross-monitor window tree overlay |
+| [`config/xdg-terminals.list`](config/xdg-terminals.list) | `~/.config/xdg-terminals.list` | Default XDG terminal emulator preference (`kitty.desktop`) |
 | [`bin/download`](bin/download) | `~/.local/bin/download` | High-performance `yt-dlp` frontend CLI utility |
-| [`bin/toggle-bar-style`](bin/toggle-bar-style) | `~/.local/bin/toggle-bar-style` | Instant bar style switcher (toggles between stock Omarchy and custom Calendar Panel bar) |
+| [`bin/toggle-bar-style`](bin/toggle-bar-style) | `~/.local/bin/toggle-bar-style` | Bar style switcher helper |
 | [`bin/hypr-zoom`](bin/hypr-zoom) | `~/.local/bin/hypr-zoom` | Screen zoom CLI (`in`, `out`, `reset`, `set`, `status`, `enable`, `kill`) with plugin + Option B fallback |
 | [`bin/hypr-zoom-load`](bin/hypr-zoom-load) | `~/.local/bin/hypr-zoom-load` | Detached startup loader for `hypr-zoom-pan` with `flock` and crash-loop sentinel guard |
 | [`bin/hypr-zoom-rebuild`](bin/hypr-zoom-rebuild) | `~/.local/bin/hypr-zoom-rebuild` | Rebuild `hypr-zoom-pan` against installed Hyprland headers and reload |
 | [`bin/hypr-zoom-uninstall`](bin/hypr-zoom-uninstall) | `~/.local/bin/hypr-zoom-uninstall` | Cleanly unload and uninstall `hypr-zoom-pan` and its helpers |
-| [`plugins/hypr-zoom-pan/`](plugins/hypr-zoom-pan/) | `~/.local/src/hypr-zoom-pan/` | C++ Hyprland plugin for scroll-to-zoom and click-and-drag panning |
-| [`.zfunc/_download`](.zfunc/_download) | `~/.zfunc/_download` | Autoloaded Zsh completions for `download` |
+| [`tools/hypr-zoom-pan/`](tools/hypr-zoom-pan/) | `~/.local/src/hypr-zoom-pan/` | C++ Hyprland plugin for scroll-to-zoom and click-and-drag panning |
+| [`tools/chgh/`](tools/chgh/) | `~/.local/bin/chgh` | GitHub account switcher TUI |
+| [`docs/`](docs/) | — | Hardware & system setup guides |
 
 ---
 
@@ -117,7 +137,7 @@ To sync Google Calendar directly from the UI, click **`⚙`** in the panel heade
 In-process scroll-to-zoom and click-and-drag panning for Hyprland 0.57.2+, with automatic fallback to native `cursor:zoom_factor` via `hypr-zoom`.
 
 ### Architecture & Crash-Loop Guard
-- **Detached startup loader (`hypr-zoom-load`)**: `.config/hypr/zoom.lua` never calls `hl.plugin.load` or blocking subprocesses during config evaluation. Instead, it registers binds and cursor options (`cursor:zoom_detached_camera = true`, `cursor:zoom_disable_aa = false`) and launches `~/.local/bin/hypr-zoom-load` once on `hyprland.start`.
+- **Detached startup loader (`hypr-zoom-load`)**: `config/hypr/zoom.lua` never calls `hl.plugin.load` or blocking subprocesses during config evaluation. Instead, it registers binds and cursor options (`cursor:zoom_detached_camera = true`, `cursor:zoom_disable_aa = false`) and launches `~/.local/bin/hypr-zoom-load` once on `hyprland.start`.
 - **Safe loading**: `hypr-zoom-load` acquires an `flock`, waits ~1.5s for config evaluation to settle, checks that `hypr-zoom-pan.so` exists and matches the running Hyprland commit hash (`HYPRLAND_INSTANCE_SIGNATURE`), verifies `hypr-zoom-pan` is not already in `hyprctl plugin list`, and loads it via `timeout 5 hyprctl plugin load`.
 - **Crash-loop sentinel**: Before calling `hyprctl plugin load`, `hypr-zoom-load` writes `$XDG_RUNTIME_DIR/hypr-zoom-pan.sentinel` and removes it only after both `plugin load` and `hyprctl zoom_pan status` succeed. If the sentinel exists on the next login, loading is skipped with a `"Zoom plugin disabled after failed load"` notification until cleared with `hypr-zoom enable` or `hypr-zoom-rebuild`.
 - **Timeouts**: All `hyprctl` calls in `hypr-zoom`, `hypr-zoom-load`, `hypr-zoom-rebuild`, and `hypr-zoom-uninstall` use `timeout 5` so `hypr-zoom kill` and CLI commands never hang if IPC is unresponsive.

@@ -1,0 +1,5 @@
+[tools]
+biome = "latest"
+go = "latest"
+node = "26.14.0"
+opencode = { version = "latest", minimum_release_age = "0s", lazy = true, auto_update = "4h" }

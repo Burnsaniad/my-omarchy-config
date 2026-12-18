@@ -21,10 +21,11 @@ export LESS="-R --use-color"
 [[ -f /usr/share/omarchy/default/bash/envs ]] && \
   source /usr/share/omarchy/default/bash/envs
 
-# Override EDITOR: prefer nvim directly in terminal
+# Override EDITOR & TERMINAL defaults
 export EDITOR="nvim"
 export VISUAL="nvim"
 export SUDO_EDITOR="nvim"
+export TERMINAL="kitty"
 
 # Android SDK (if installed)
 if [[ -d "$HOME/Android/Sdk" ]]; then

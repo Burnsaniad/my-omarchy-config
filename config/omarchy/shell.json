@@ -1,0 +1,115 @@
+{
+  "bar": {
+    "background": "opaque",
+    "layout": {
+      "center": [
+        {
+          "format": "dddd h:mm AP",
+          "formatAlt": "d MMMM 'W'ww yyyy",
+          "id": "omarchy.clock",
+          "verticalFormat": "HH\n—\nmm",
+          "weekStartDay": "monday"
+        }
+      ],
+      "centerBegin": [],
+      "centerEnd": [
+        {
+          "id": "omarchy.system-update"
+        }
+      ],
+      "left": [
+        {
+          "id": "omarchy.menu"
+        },
+        {
+          "id": "omarchy.workspaces"
+        },
+        {
+          "accentColor": "#e08a4a",
+          "id": "user.system-stats",
+          "netBits": false,
+          "pollMs": 2000,
+          "procCount": 5,
+          "showCpu": true,
+          "showDn": true,
+          "showGpu": true,
+          "showMem": true,
+          "showTemp": true,
+          "showUp": false
+        }
+      ],
+      "right": [
+        {
+          "id": "omarchy.indicators"
+        },
+        {
+          "id": "omarchy.tray"
+        },
+        {
+          "id": "io.github.charismapribadi.sticky-notes"
+        },
+        {
+          "id": "omarchy.monitor"
+        },
+        {
+          "id": "omarchy.audio"
+        },
+        {
+          "id": "omarchy.bluetooth"
+        },
+        {
+          "id": "omarchy.network"
+        },
+        {
+          "id": "omarchy.camera"
+        },
+        {
+          "id": "omarchy.power",
+          "showPercentage": true
+        },
+        {
+          "id": "user.notification-center"
+        },
+        {
+          "id": "omarchy.mv7plus"
+        }
+      ],
+      "tray": [
+        {
+          "id": "omarchy.keyboard-layout"
+        },
+        {
+          "id": "io.github.twiking.omacontrol"
+        },
+        {
+          "id": "omarchy.agents"
+        }
+      ]
+    },
+    "position": "top"
+  },
+  "dock": {
+    "background": "auto",
+    "pinned": [
+      "Game Vibes",
+      "omarchy-browser",
+      "omarchy-terminal",
+      "folio",
+      "omacalc",
+      "omawrite",
+      "cliamp",
+      "omarchy-agent"
+    ],
+    "position": "bottom"
+  },
+  "idle": {
+    "lock": 300,
+    "screensaver": 150
+  },
+  "plugins": [
+    {
+      "id": "io.github.shrobin13.global-window-tree"
+    }
+  ],
+  "version": 1
+}
