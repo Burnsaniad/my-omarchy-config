@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -18,17 +17,21 @@ Panel {
   property var notifications: []
   property bool notificationsComplete: false
   property var panelUserState: Model.defaultUserState()
+  property bool panelUserStateLoaded: false
   property int tickSec: Math.floor(Date.now() / 1000)
   property bool dndActive: false
   property bool liveReady: false
   property bool historyReady: false
 
-  readonly property int unreadCount: Model.computeUnreadCount(
-    notifications,
-    panelUserState,
-    tickSec,
-    Object.assign({}, notifPanel.committedDeletes, notifPanel.pendingDeletesMap)
-  )
+  readonly property int unreadCount: {
+    var hidden = {}
+    var pm = notifPanel ? notifPanel.pendingDeletesMap : null
+    var cm = notifPanel ? notifPanel.committedDeletes : null
+    var k
+    if (pm) { for (k in pm) hidden[k] = true }
+    if (cm) { for (k in cm) hidden[k] = true }
+    return Model.computeUnreadCount(notifications, panelUserState, tickSec, hidden)
+  }
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dimColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.65)
@@ -65,7 +68,14 @@ Panel {
     historyFile.reload()
     quietFile.reload()
     userStateFile.reload()
+    syncDebounceTimer.restart()
   }
+
+  function triggerSync() {
+    Quickshell.execDetached(["python3", root.manageScript, "sync"])
+  }
+
+  Component.onCompleted: syncDebounceTimer.restart()
 
   function toggleDnd() {
     Quickshell.execDetached(["python3", root.manageScript, "toggle-dnd"])
@@ -89,13 +99,26 @@ Panel {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/notifications"
+  readonly property string xdgStateHome: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+  readonly property string stateDir: root.xdgStateHome + "/omarchy/notifications"
+  readonly property string pluginStateDir: root.xdgStateHome + "/omarchy/notification-center"
+  property bool syncedOnceOnMissing: false
 
   Timer {
     id: notifDebounceTimer
     interval: root.opened ? 30 : 120
     repeat: false
-    onTriggered: root.updateNotifications()
+    onTriggered: {
+      root.updateNotifications()
+      syncDebounceTimer.restart()
+    }
+  }
+
+  Timer {
+    id: syncDebounceTimer
+    interval: 150
+    repeat: false
+    onTriggered: root.triggerSync()
   }
 
   FileView {
@@ -128,14 +151,26 @@ Panel {
     onLoadFailed: root.dndActive = false
   }
 
+  // Derived read-only snapshot exported by manage.py from SQLite store.db
   FileView {
     id: userStateFile
-    path: root.stateDir + "/user-state.json"
+    path: root.pluginStateDir + "/state-snapshot.json"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.panelUserState = Model.parseUserState(userStateFile.text())
-    onLoadFailed: root.panelUserState = Model.defaultUserState()
+    onLoaded: {
+      root.syncedOnceOnMissing = false
+      root.panelUserStateLoaded = true
+      root.panelUserState = Model.parseUserState(userStateFile.text())
+    }
+    onLoadFailed: {
+      root.panelUserStateLoaded = true
+      root.panelUserState = Model.defaultUserState()
+      if (!root.syncedOnceOnMissing) {
+        root.syncedOnceOnMissing = true
+        syncDebounceTimer.restart()
+      }
+    }
   }
 
   Timer {
@@ -146,13 +181,13 @@ Panel {
   }
 
   Timer {
-    interval: 15000
-    running: root.dndActive
+    id: focusExpiryTimer
+    interval: 5000
+    running: root.dndActive && root.panelUserState.focusUntil > 0
     repeat: true
     triggeredOnStart: true
     onTriggered: {
-      var st = Model.parseUserState(userStateFile.text())
-      if (st.focusUntil > 0 && Math.floor(Date.now() / 1000) >= st.focusUntil) {
+      if (root.panelUserState.focusUntil > 0 && Math.floor(Date.now() / 1000) >= root.panelUserState.focusUntil) {
         Quickshell.execDetached(["python3", root.manageScript, "set-focus", "--", "-1"])
       }
     }
@@ -191,40 +226,6 @@ Panel {
     }
   }
 
-  // ---- Full-screen Blur & Dim Backdrop (when Notification Center is open) ----
-  Variants {
-    model: root.opened ? Quickshell.screens : []
-
-    delegate: Component {
-      PanelWindow {
-        required property var modelData
-        screen: modelData
-        visible: root.opened
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        anchors {
-          top: true
-          bottom: true
-          left: true
-          right: true
-        }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.namespace: "user-notification-center-backdrop"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-        Rectangle {
-          anchors.fill: parent
-          color: Qt.rgba(9 / 255, 10 / 255, 16 / 255, 0.55)
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          onClicked: root.close()
-        }
-      }
-    }
-  }
-
   // ---- Popout Notification Center Panel ----
   KeyboardPanel {
     id: panel
@@ -245,7 +246,9 @@ Panel {
       clip: true
       blocked: notifPanel.isInputActive
       onCloseRequested: {
-        if (notifPanel.searchQuery !== "") {
+        if (notifPanel.dismissOverlay()) {
+          return
+        } else if (notifPanel.searchQuery !== "") {
           notifPanel.clearSearch()
         } else {
           root.close()
@@ -267,6 +270,9 @@ Panel {
         dndActive: root.dndActive
         rawNotifications: root.notifications
         notificationsComplete: root.notificationsComplete
+        externalUserState: root.panelUserState
+        externalUserStateLoaded: root.panelUserStateLoaded
+        onLocalUserStateUpdated: function(nextState) { root.panelUserState = nextState }
         onCloseRequested: root.close()
       }
     }

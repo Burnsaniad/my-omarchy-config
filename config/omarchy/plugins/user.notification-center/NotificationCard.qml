@@ -18,20 +18,27 @@ Item {
   property bool isGroupHeader: false
   property bool isGroupChild: false
   property int groupExtraCount: 0
+  property int groupDismissableCount: 0
   property bool groupExpanded: false
   property int nowSec: 0
   property string boundKey: ""
+  property bool firstButtonCopied: false
+  property string manageScript: decodeURIComponent(Qt.resolvedUrl("manage.py").toString().replace(/^file:\/\//, ""))
 
   signal dismissed(string key)
   signal dismissGroupRequested(string appName, string sectionName)
   signal selectRequested()
   signal actionTriggered(string key, string actionId)
-  signal snoozeRequested(string key, int durationSec)
+  signal snoozeMenuRequested(var anchorItem, string key, bool isSnoozed, real localX, real localY)
+  signal moreMenuRequested(var anchorItem, string key, var actions)
   signal wakeRequested(string key)
   signal pinToggled(string key)
   signal muteAppRequested(string appName)
-  signal groupToggleRequested(string appName)
+  signal groupToggleRequested(string appName, string sectionName)
   signal appFilterRequested(string appName)
+  signal copiedToastRequested(string message)
+  signal tooltipRequested(var anchorItem, string text)
+  signal tooltipHidden(var anchorItem)
 
   Commons.Translations {
     id: strings
@@ -47,11 +54,18 @@ Item {
     return strings.t(key)
   }
 
+  Timer {
+    id: firstCopyResetTimer
+    interval: 1200
+    repeat: false
+    onTriggered: cardRoot.firstButtonCopied = false
+  }
+
   readonly property color foreground: Commons.Color.foreground
-  readonly property color dimColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.65)
-  readonly property color cardBg: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.055)
-  readonly property color cardBorder: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
-  readonly property color hoverBg: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.09)
+  readonly property color dimColor: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.65)
+  readonly property color cardBg: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.055)
+  readonly property color cardBorder: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.12)
+  readonly property color hoverBg: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.09)
 
   readonly property var cardActions: Model.getCardActions(notificationData, tModel)
   readonly property bool hasProgress: !!(notificationData && typeof notificationData.progress === "number" && notificationData.progress >= 0 && notificationData.progress <= 100)
@@ -73,62 +87,50 @@ Item {
   readonly property color urgencyStripeColor: {
     if (notificationData && notificationData.urgency === 2) return Commons.Color.urgent
     if (!cardRoot.isRead) return Commons.Color.accent
-    return Qt.rgba(foreground.r, foreground.g, foreground.b, 0.2)
+    return Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.2)
   }
 
-  // Delegate z-stacking: popups must appear above adjacent cards
-  z: (snoozePopup.visible || morePopup.visible) ? 100 : (cardHover.hovered ? 10 : 0)
+  // Delegate z-stacking on hover
+  z: cardHover.hovered ? 10 : 0
 
   // Reset animations only when delegate is bound to a different notification key
   onNotificationDataChanged: {
-    var k = (notificationData && notificationData.key) ? String(notificationData.key) : ""
+    const k = (notificationData && notificationData.key) ? String(notificationData.key) : ""
     if (k === boundKey) return
     boundKey = k
     slideOutAnim.stop()
     returnAnim.stop()
-    cardRect.x = cardRect.restX
+    dismissWatchdog.stop()
+    firstCopyResetTimer.stop()
+    cardRoot.firstButtonCopied = false
+    cardRect.x = 0
     cardRoot.scale = 1.0
-    if (k) {
-      cardRoot.opacity = 1.0
-    }
+    cardRoot.opacity = 1.0
     cardRoot.isDismissing = false
-    snoozePopup.visible = false
-    morePopup.visible = false
   }
 
-  function closePopups() {
-    snoozePopup.visible = false
-    morePopup.visible = false
-  }
-
-  function popupFitsBelow(anchorItem, popupHeight) {
-    var lv = cardRoot.ListView.view
-    if (!lv) return true
-    var pt = anchorItem.mapToItem(lv, 0, anchorItem.height + Style.space(4))
-    return pt.y + popupHeight <= lv.height
-  }
-
-  function openSnooze() {
-    morePopup.visible = false
-    snoozePopup.x = snoozeBtn.width - snoozePopup.width
-    snoozePopup.y = popupFitsBelow(snoozeBtn, snoozePopup.height)
-      ? snoozeBtn.height + Style.space(4)
-      : -snoozePopup.height - Style.space(4)
-    snoozePopup.visible = !snoozePopup.visible
+  function openSnooze(anchorItem, localX, localY) {
+    const key = cardRoot.notificationData ? String(cardRoot.notificationData.key || "") : ""
+    if (!key) return
+    cardRoot.snoozeMenuRequested(
+      anchorItem || snoozeBtn,
+      key,
+      cardRoot.isSnoozed,
+      localX === undefined ? -1 : localX,
+      localY === undefined ? -1 : localY
+    )
   }
 
   function openMore() {
-    snoozePopup.visible = false
-    morePopup.x = moreBtn.width - morePopup.width
-    morePopup.y = popupFitsBelow(moreBtn, morePopup.height)
-      ? moreBtn.height + Style.space(4)
-      : -morePopup.height - Style.space(4)
-    morePopup.visible = !morePopup.visible
+    const key = cardRoot.notificationData ? String(cardRoot.notificationData.key || "") : ""
+    const moreActs = (cardRoot.cardActions && cardRoot.cardActions.more) || []
+    if (!key || moreActs.length === 0) return
+    cardRoot.moreMenuRequested(moreBtn, key, moreActs)
   }
 
   // Default notification action on card body click
   function runDefaultAction() {
-    var key = cardRoot.notificationData ? cardRoot.notificationData.key : ""
+    const key = cardRoot.notificationData ? cardRoot.notificationData.key : ""
     if (!key) return false
     if (cardRoot.isSnoozed) {
       cardRoot.wakeRequested(key)
@@ -140,30 +142,34 @@ Item {
 
   // First button execution helper (for keyboard Enter)
   function runFirstButton() {
+    const key = cardRoot.notificationData ? String(cardRoot.notificationData.key || "") : ""
     if (cardRoot.isSnoozed) {
-      cardRoot.wakeRequested(cardRoot.notificationData ? cardRoot.notificationData.key : "")
+      if (key) cardRoot.wakeRequested(key)
       return true
     }
 
     if (cardActions && cardActions.direct && cardActions.direct.length > 0) {
-      var act = cardActions.direct[0]
+      const act = cardActions.direct[0]
       if (act.kind === "code") {
         executeCodeCopy(String(act.value))
+        cardRoot.firstButtonCopied = true
+        firstCopyResetTimer.restart()
+        cardRoot.copiedToastRequested(strings.t("copiedText"))
         return true
       } else if (act.kind === "url") {
         return executeUrlOpen(String(act.value))
       } else if (act.kind === "app") {
-        cardRoot.actionTriggered(cardRoot.notificationData ? cardRoot.notificationData.key : "", "default_open_app")
+        cardRoot.actionTriggered(key, "default_open_app")
         return true
       } else {
-        cardRoot.actionTriggered(cardRoot.notificationData ? cardRoot.notificationData.key : "", String(act.id))
+        cardRoot.actionTriggered(key, String(act.id))
         return true
       }
     }
 
     // Default action fallback (execArgv or app focus)
     if (cardRoot.notificationData && (cardRoot.notificationData.execArgv || cardRoot.notificationData.app)) {
-      cardRoot.actionTriggered(cardRoot.notificationData.key, "default")
+      cardRoot.actionTriggered(key, "default")
       return true
     }
     return false
@@ -171,13 +177,16 @@ Item {
 
   function executeCodeCopy(codeVal) {
     if (!codeVal) return
+    const key = cardRoot.notificationData ? String(cardRoot.notificationData.key || "") : ""
+    if (key && cardRoot.manageScript) {
+      Quickshell.execDetached(["python3", cardRoot.manageScript, "copy-code", "--", key])
+      return
+    }
     Quickshell.execDetached(["wl-copy", "--sensitive", "--", codeVal])
-    // Auto-clear clipboard safely after 30s only if it still matches the code
-    Quickshell.execDetached(["sh", "-c", 'sleep 30 && [ "$(wl-paste 2>/dev/null)" = "$1" ] && wl-copy --clear', "_", codeVal])
   }
 
   function executeUrlOpen(urlVal) {
-    var safeUrl = Model.sanitizeUrl(urlVal)
+    const safeUrl = Model.sanitizeUrl(urlVal)
     if (safeUrl) {
       Quickshell.execDetached(["omarchy-launch-browser", safeUrl])
       return true
@@ -187,17 +196,19 @@ Item {
 
   function copyPrimaryText() {
     if (cardActions && cardActions.direct) {
-      for (var i = 0; i < cardActions.direct.length; i++) {
+      for (let i = 0; i < cardActions.direct.length; i++) {
         if (cardActions.direct[i].kind === "code" && cardActions.direct[i].value) {
           executeCodeCopy(String(cardActions.direct[i].value))
+          cardRoot.firstButtonCopied = (i === 0)
+          if (i === 0) firstCopyResetTimer.restart()
           return String(cardActions.direct[i].value)
         }
       }
     }
-    var parts = []
+    const parts = []
     if (notificationData && notificationData.summary) parts.push(String(notificationData.summary))
     if (notificationData && notificationData.body) parts.push(String(notificationData.body))
-    var text = parts.join("\n").trim()
+    const text = parts.join("\n").trim()
     if (!text) return ""
     Quickshell.execDetached(["wl-copy", "--", text])
     return text
@@ -205,7 +216,7 @@ Item {
 
   function openPrimaryLink() {
     if (cardActions && cardActions.direct) {
-      for (var i = 0; i < cardActions.direct.length; i++) {
+      for (let i = 0; i < cardActions.direct.length; i++) {
         if (cardActions.direct[i].kind === "url" && cardActions.direct[i].value) {
           return executeUrlOpen(String(cardActions.direct[i].value))
         }
@@ -220,9 +231,12 @@ Item {
   function triggerDismiss(direction) {
     if (isDismissing) return
     isDismissing = true
-    closePopups()
-    var targetOffset = (direction === undefined ? 1 : direction) * (cardRoot.width * 1.25)
-    slideOutAnim.to = targetOffset
+    cardRoot.tooltipHidden(closeBtn)
+    cardRoot.tooltipHidden(snoozeBtn)
+    cardRoot.tooltipHidden(pinBtn)
+    cardRoot.tooltipHidden(muteBtn)
+    const dir = direction === undefined ? 1 : direction
+    slideOutAnim.to = dir * (indentWrapper.width * 1.25)
     slideOutAnim.start()
   }
 
@@ -233,8 +247,14 @@ Item {
     duration: Style.duration(160)
     easing.type: Easing.OutCubic
     onFinished: {
-      cardRoot.dismissed(cardRoot.notificationData ? cardRoot.notificationData.key : "")
-      dismissWatchdog.restart()
+      const key = cardRoot.notificationData ? String(cardRoot.notificationData.key || "") : ""
+      if (key) {
+        cardRoot.dismissed(key)
+        dismissWatchdog.restart()
+      } else {
+        cardRoot.isDismissing = false
+        cardRect.x = 0
+      }
     }
   }
 
@@ -244,7 +264,7 @@ Item {
     onTriggered: {
       if (cardRoot.isDismissing && cardRoot.visible) {
         cardRoot.isDismissing = false
-        cardRect.x = cardRect.restX
+        cardRect.x = 0
       }
     }
   }
@@ -253,7 +273,7 @@ Item {
     id: returnAnim
     target: cardRect
     property: "x"
-    to: cardRect.restX
+    to: 0
     duration: Style.duration(140)
     easing.type: Easing.OutCubic
   }
@@ -262,100 +282,109 @@ Item {
   implicitHeight: cardRect.implicitHeight
   height: cardRect.implicitHeight
 
-  // Swipe Action Background (Revealed under card when dragged)
-  Rectangle {
-    anchors.fill: cardRect
-    radius: cardRect.radius
-    color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.25)
-    border.color: Commons.Color.urgent
-    border.width: 1
-    visible: Math.abs(cardRect.x) > Style.space(10)
+  // Separate indent container from swipe target so DragHandler/animations can never
+  // break the group-child indent binding when a group shrinks or dissolves.
+  Item {
+    id: indentWrapper
+    x: cardRoot.isGroupChild ? Style.space(12) : 0
+    width: parent.width - x
+    height: cardRect.implicitHeight
 
-    Row {
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.left: cardRect.x > 0 ? parent.left : undefined
-      anchors.right: cardRect.x < 0 ? parent.right : undefined
-      anchors.leftMargin: Style.space(16)
-      anchors.rightMargin: Style.space(16)
-      spacing: Style.space(6)
+    // Swipe Action Background (Revealed under card when dragged)
+    Rectangle {
+      anchors.fill: parent
+      radius: cardRect.radius
+      clip: true
+      color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.25)
+      border.color: Commons.Color.urgent
+      border.width: 1
+      visible: Math.abs(cardRect.x) > Style.space(10)
 
-      Text {
+      Row {
         anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: "\uf2ed"
-        font.family: Style.font.family
-        font.pixelSize: Style.space(14)
-        color: Commons.Color.urgent
-      }
+        anchors.left: cardRect.x > 0 ? parent.left : undefined
+        anchors.right: cardRect.x < 0 ? parent.right : undefined
+        anchors.leftMargin: Style.space(16)
+        anchors.rightMargin: Style.space(16)
+        spacing: Style.space(6)
+        opacity: Math.min(1, Math.max(0, (Math.abs(cardRect.x) - Style.space(16)) / Style.space(48)))
 
-      Text {
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: strings.t("dismiss")
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        font.bold: true
-        color: Commons.Color.urgent
-      }
-    }
-  }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "\uf2ed"
+          font.family: Style.font.family
+          font.pixelSize: Style.space(14)
+          color: Commons.Color.urgent
+        }
 
-  // Card Outer Container
-  Rectangle {
-    id: cardRect
-    readonly property real restX: cardRoot.isGroupChild ? Style.space(12) : 0
-    x: restX
-    width: parent.width - restX
-    implicitHeight: contentCol.implicitHeight + Style.space(24)
-    height: implicitHeight
-    radius: Math.max(10, Style.cornerRadius)
-    opacity: 1.0 - Math.min(0.65, Math.abs(x - restX) / (cardRoot.width * 0.9))
-
-    // Card background & keyboard selection highlight
-    color: cardHover.hovered ? cardRoot.hoverBg : cardRoot.cardBg
-    border.color: cardRoot.ListView.isCurrentItem
-      ? Commons.Color.accent
-      : (cardHover.hovered
-         ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
-         : (cardRoot.isPinned ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35) : cardRoot.cardBorder))
-    border.width: cardRoot.ListView.isCurrentItem ? 2 : 1
-    clip: false
-
-    Behavior on color {
-      ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
-    }
-    Behavior on border.color {
-      ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
-    }
-
-    HoverHandler {
-      id: cardHover
-      cursorShape: Qt.ArrowCursor
-    }
-
-    // DragHandler: horizontal swipe-to-dismiss gesture (xAxis only, vertical flick scrolls ListView freely)
-    DragHandler {
-      id: dragHandler
-      target: cardRect
-      xAxis.enabled: true
-      yAxis.enabled: false
-      cursorShape: Qt.ArrowCursor
-      onActiveChanged: {
-        if (!active) {
-          var dist = Math.abs(cardRect.x)
-          var vel = Math.abs(dragHandler.lastVelocityX)
-          if (dist > Style.space(90) || vel > 600) {
-            cardRoot.triggerDismiss(cardRect.x >= 0 ? 1 : -1)
-          } else {
-            returnAnim.start()
-          }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: strings.t("dismiss")
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          color: Commons.Color.urgent
         }
       }
-      onCentroidChanged: {
-        if (active) lastVelocityX = centroid.velocity.x
-      }
-      property real lastVelocityX: 0
     }
+
+    // Card Outer Container
+    Rectangle {
+      id: cardRect
+      x: 0
+      width: parent.width
+      implicitHeight: contentCol.implicitHeight + Style.space(24)
+      height: implicitHeight
+      radius: Math.max(10, Style.cornerRadius)
+      opacity: 1.0 - Math.min(0.65, Math.abs(x) / (Math.max(1, indentWrapper.width) * 0.9))
+
+      // Card background & keyboard selection highlight
+      color: cardHover.hovered ? cardRoot.hoverBg : cardRoot.cardBg
+      border.color: cardRoot.ListView.isCurrentItem
+        ? Commons.Color.accent
+        : (cardHover.hovered
+           ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
+           : (cardRoot.isPinned ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35) : cardRoot.cardBorder))
+      border.width: cardRoot.ListView.isCurrentItem ? 2 : 1
+      clip: false
+
+      Behavior on color {
+        ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      }
+      Behavior on border.color {
+        ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      }
+
+      HoverHandler {
+        id: cardHover
+        cursorShape: Qt.ArrowCursor
+      }
+
+      // DragHandler: horizontal swipe-to-dismiss gesture (xAxis only, vertical flick scrolls ListView freely)
+      DragHandler {
+        id: dragHandler
+        target: cardRect
+        xAxis.enabled: true
+        yAxis.enabled: false
+        cursorShape: Qt.ArrowCursor
+        onActiveChanged: {
+          if (!active) {
+            const dist = Math.abs(cardRect.x)
+            const vel = Math.abs(dragHandler.lastVelocityX)
+            if (dist > Style.space(90) || vel > 600) {
+              cardRoot.triggerDismiss(cardRect.x >= 0 ? 1 : -1)
+            } else {
+              returnAnim.start()
+            }
+          }
+        }
+        onCentroidChanged: {
+          if (active) lastVelocityX = centroid.velocity.x
+        }
+        property real lastVelocityX: 0
+      }
 
     // Left urgency stripe (thicker when unread)
     Rectangle {
@@ -383,14 +412,14 @@ Item {
       onClicked: function(mouse) {
         cardRoot.selectRequested()
         if (mouse.button === Qt.RightButton) {
-          cardRoot.openSnooze()
+          cardRoot.openSnooze(cardRect, mouse.x, mouse.y)
         } else {
           cardRoot.runDefaultAction()
         }
       }
-      onPressAndHold: {
+      onPressAndHold: function(mouse) {
         cardRoot.selectRequested()
-        cardRoot.openSnooze()
+        cardRoot.openSnooze(cardRect, mouse.x, mouse.y)
       }
     }
 
@@ -415,7 +444,7 @@ Item {
           width: Style.space(22)
           height: Style.space(22)
           radius: Style.space(5)
-          color: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.08)
+          color: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.08)
           Layout.alignment: Qt.AlignVCenter
 
           Image {
@@ -510,7 +539,7 @@ Item {
         Row {
           id: hoverBar
           spacing: Style.space(4)
-          opacity: (cardHover.hovered || snoozePopup.visible || morePopup.visible) ? 1.0 : 0.0
+          opacity: cardHover.hovered ? 1.0 : 0.0
           visible: true
           enabled: opacity > 0.5
 
@@ -518,18 +547,17 @@ Item {
             NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
           }
 
-          // 1. Snooze Button
+          // 1. Snooze / Wake Button
           Rectangle {
             id: snoozeBtn
-            z: 1000
             width: Style.space(22)
             height: Style.space(22)
             radius: width / 2
             scale: snoozeMouse.pressed ? 0.92 : (snoozeMouse.containsMouse ? 1.06 : 1.0)
             Behavior on scale { NumberAnimation { duration: Style.duration(70); easing.type: Easing.OutQuad } }
             color: snoozeMouse.pressed
-              ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.25)
-              : (snoozeMouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.15) : "transparent")
+              ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.25)
+              : (snoozeMouse.containsMouse ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.15) : "transparent")
 
             Text {
               anchors.centerIn: parent
@@ -545,62 +573,14 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: cardRoot.openSnooze()
-            }
-
-            // Snooze Duration Popup
-            Rectangle {
-              id: snoozePopup
-              visible: false
-              z: 1000
-              width: Style.space(110)
-              height: snoozeCol.implicitHeight + Style.space(12)
-              radius: Math.max(8, Style.cornerRadius)
-              color: Commons.Color.popups.background
-              border.color: Commons.Color.popups.border
-              border.width: 1
-
-              Column {
-                id: snoozeCol
-                anchors.fill: parent
-                anchors.margins: Style.space(6)
-                spacing: Style.space(4)
-
-                Repeater {
-                  model: [
-                    { label: strings.t("tenMins"), sec: 600 },
-                    { label: strings.t("oneHour"), sec: 3600 },
-                    { label: strings.t("tomorrow"), sec: -1 }
-                  ]
-                  Rectangle {
-                    width: parent.width
-                    height: Style.space(24)
-                    radius: Style.space(4)
-                    color: itemMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
-
-                    Text {
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: modelData.label
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.bold: true
-                      color: itemMouse.containsMouse ? Commons.Color.accent : cardRoot.foreground
-                    }
-
-                    MouseArea {
-                      id: itemMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: {
-                        snoozePopup.visible = false
-                        var sec = modelData.sec > 0 ? modelData.sec
-                          : Math.max(60, Model.getTomorrowSec() - Math.floor(Date.now() / 1000))
-                        cardRoot.snoozeRequested(cardRoot.notificationData ? cardRoot.notificationData.key : "", sec)
-                      }
-                    }
-                  }
+              onEntered: cardRoot.tooltipRequested(snoozeBtn, cardRoot.isSnoozed ? strings.t("wakeNow") : strings.t("snooze"))
+              onExited: cardRoot.tooltipHidden(snoozeBtn)
+              onClicked: {
+                cardRoot.tooltipHidden(snoozeBtn)
+                if (cardRoot.isSnoozed) {
+                  cardRoot.wakeRequested(cardRoot.notificationData ? cardRoot.notificationData.key : "")
+                } else {
+                  cardRoot.openSnooze(snoozeBtn, -1, -1)
                 }
               }
             }
@@ -608,6 +588,7 @@ Item {
 
           // 2. Pin Button
           Rectangle {
+            id: pinBtn
             width: Style.space(22)
             height: Style.space(22)
             radius: width / 2
@@ -617,7 +598,7 @@ Item {
               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
               : (cardRoot.isPinned
                  ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
-                 : (pinMouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.15) : "transparent"))
+                 : (pinMouse.containsMouse ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.15) : "transparent"))
 
             Text {
               anchors.centerIn: parent
@@ -633,13 +614,16 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
+              onEntered: cardRoot.tooltipRequested(pinBtn, cardRoot.isPinned ? strings.t("unpin") : strings.t("pin"))
+              onExited: cardRoot.tooltipHidden(pinBtn)
               onClicked: cardRoot.pinToggled(cardRoot.notificationData ? cardRoot.notificationData.key : "")
             }
           }
 
           // 3. Mute App Button
           Rectangle {
-            visible: !!(cardRoot.notificationData && cardRoot.notificationData.app && cardRoot.notificationData.app !== "System" && cardRoot.notificationData.app !== "notify-send")
+            id: muteBtn
+            visible: !!(cardRoot.notificationData && !Model.isSystemApp(cardRoot.notificationData.app))
             width: Style.space(22)
             height: Style.space(22)
             radius: width / 2
@@ -647,7 +631,7 @@ Item {
             Behavior on scale { NumberAnimation { duration: Style.duration(70); easing.type: Easing.OutQuad } }
             color: muteMouse.pressed
               ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.3)
-              : (muteMouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.15) : "transparent")
+              : (muteMouse.containsMouse ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.15) : "transparent")
 
             Text {
               anchors.centerIn: parent
@@ -663,7 +647,12 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: cardRoot.muteAppRequested(cardRoot.notificationData ? cardRoot.notificationData.app : "")
+              onEntered: cardRoot.tooltipRequested(muteBtn, strings.t("muteApp").arg(cardRoot.notificationData ? (cardRoot.notificationData.app || "") : ""))
+              onExited: cardRoot.tooltipHidden(muteBtn)
+              onClicked: {
+                cardRoot.tooltipHidden(muteBtn)
+                cardRoot.muteAppRequested(cardRoot.notificationData ? cardRoot.notificationData.app : "")
+              }
             }
           }
         }
@@ -698,6 +687,8 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            onEntered: cardRoot.tooltipRequested(closeBtn, strings.t("dismiss"))
+            onExited: cardRoot.tooltipHidden(closeBtn)
             onClicked: cardRoot.triggerDismiss()
           }
         }
@@ -818,7 +809,7 @@ Item {
                 id: actLabel
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
-                text: actBtn.copied ? strings.t("copied") : modelData.label
+                text: (actBtn.copied || (index === 0 && cardRoot.firstButtonCopied)) ? strings.t("copied") : modelData.label
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true
@@ -835,6 +826,7 @@ Item {
                     cardRoot.executeCodeCopy(String(modelData.value))
                     actBtn.copied = true
                     copyResetTimer.restart()
+                    cardRoot.copiedToastRequested(strings.t("copiedText"))
                   } else if (modelData.kind === "url") {
                     cardRoot.executeUrlOpen(String(modelData.value))
                   } else if (modelData.kind === "app") {
@@ -850,7 +842,6 @@ Item {
           // More Actions Menu Button (if > 2 actions)
           Rectangle {
             id: moreBtn
-            z: 1000
             visible: !cardRoot.isSnoozed && !!(cardRoot.cardActions && cardRoot.cardActions.more && cardRoot.cardActions.more.length > 0)
             height: Style.space(26)
             implicitWidth: moreLabel.implicitWidth + Style.space(16)
@@ -858,8 +849,8 @@ Item {
             scale: moreMouse.pressed ? 0.95 : (moreMouse.containsMouse ? 1.02 : 1.0)
             Behavior on scale { NumberAnimation { duration: Style.duration(70); easing.type: Easing.OutQuad } }
             color: moreMouse.pressed
-              ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.22)
-              : (moreMouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.14) : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.08))
+              ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.22)
+              : (moreMouse.containsMouse ? Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.14) : Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.08))
             border.color: cardRoot.cardBorder
             border.width: 1
 
@@ -881,65 +872,6 @@ Item {
               cursorShape: Qt.PointingHandCursor
               onClicked: cardRoot.openMore()
             }
-
-            // More Actions Dropdown Menu
-            Rectangle {
-              id: morePopup
-              visible: false
-              z: 1000
-              width: Style.space(130)
-              height: moreCol.implicitHeight + Style.space(12)
-              radius: Math.max(8, Style.cornerRadius)
-              color: Commons.Color.popups.background
-              border.color: Commons.Color.popups.border
-              border.width: 1
-
-              Column {
-                id: moreCol
-                anchors.fill: parent
-                anchors.margins: Style.space(6)
-                spacing: Style.space(4)
-
-                Repeater {
-                  model: (cardRoot.cardActions && cardRoot.cardActions.more) || []
-                  Rectangle {
-                    width: parent.width
-                    height: Style.space(24)
-                    radius: Style.space(4)
-                    color: extraActMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2) : "transparent"
-
-                    Text {
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: modelData.label
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.bold: true
-                      color: extraActMouse.containsMouse ? Commons.Color.accent : cardRoot.foreground
-                    }
-
-                    MouseArea {
-                      id: extraActMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: {
-                        morePopup.visible = false
-                        if (modelData.kind === "code") {
-                          cardRoot.executeCodeCopy(String(modelData.value))
-                        } else if (modelData.kind === "url") {
-                          cardRoot.executeUrlOpen(String(modelData.value))
-                        } else if (modelData.kind === "app") {
-                          cardRoot.actionTriggered(cardRoot.notificationData ? cardRoot.notificationData.key : "", "default_open_app")
-                        } else {
-                          cardRoot.actionTriggered(cardRoot.notificationData ? cardRoot.notificationData.key : "", String(modelData.id))
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
           }
         }
       }
@@ -952,7 +884,7 @@ Item {
         height: visible ? Style.space(136) : 0
         radius: Style.space(8)
         clip: true
-        color: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.06)
+        color: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.06)
         border.color: cardRoot.cardBorder
         border.width: 1
 
@@ -972,7 +904,9 @@ Item {
           onClicked: function(mouse) {
             if (cardRoot.resolvedPreviewImage.indexOf("file://") === 0) {
               mouse.accepted = true
-              Quickshell.execDetached(["xdg-open", cardRoot.resolvedPreviewImage.slice(7)])
+              let localPath = cardRoot.resolvedPreviewImage.slice(7)
+              try { localPath = decodeURIComponent(localPath) } catch (e) {}
+              Quickshell.execDetached(["xdg-open", localPath])
             } else {
               mouse.accepted = false
             }
@@ -990,7 +924,7 @@ Item {
           width: parent.width
           height: Style.space(4)
           radius: 2
-          color: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
+          color: Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.12)
           clip: true
 
           Rectangle {
@@ -1036,7 +970,7 @@ Item {
           Layout.fillWidth: true
           height: Style.space(24)
           radius: Style.space(5)
-          color: groupMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.05)
+          color: groupMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.05)
           border.color: cardRoot.cardBorder
           border.width: 1
 
@@ -1071,15 +1005,19 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: cardRoot.groupToggleRequested(cardRoot.notificationData ? cardRoot.notificationData.app : "")
+            onClicked: cardRoot.groupToggleRequested(
+              cardRoot.notificationData ? cardRoot.notificationData.app : "",
+              cardRoot.notificationData ? cardRoot.notificationData.sectionName : ""
+            )
           }
         }
 
         Rectangle {
+          visible: cardRoot.groupDismissableCount > 0
           height: Style.space(24)
           implicitWidth: dismissGroupTxt.implicitWidth + Style.space(14)
           radius: Style.space(5)
-          color: dismissGroupMouse.containsMouse ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.2) : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.05)
+          color: dismissGroupMouse.containsMouse ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.2) : Qt.rgba(cardRoot.foreground.r, cardRoot.foreground.g, cardRoot.foreground.b, 0.05)
           border.color: dismissGroupMouse.containsMouse ? Commons.Color.urgent : cardRoot.cardBorder
           border.width: 1
 
@@ -1087,7 +1025,7 @@ Item {
             id: dismissGroupTxt
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: strings.t("dismissAllCount").arg(cardRoot.groupExtraCount + 1)
+            text: strings.t("dismissAllCount").arg(cardRoot.groupDismissableCount)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -1107,5 +1045,6 @@ Item {
         }
       }
     }
+  }
   }
 }

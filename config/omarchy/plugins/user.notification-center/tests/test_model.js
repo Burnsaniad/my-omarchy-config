@@ -104,4 +104,41 @@ assert.strictEqual(context.parseNotificationsChecked("", "{bad").complete, false
 // L3: iconGlyphFor ignores summary text
 assert.strictEqual(context.iconGlyphFor({ app: "Bank", appIcon: "", summary: "Your verification code" }), "\uf0f3")
 
+// extractImagePreview ignores http(s) URLs while keeping local paths
+assert.strictEqual(context.extractImagePreview({ body: "See https://example.com/images/banner.png" }), "")
+assert.strictEqual(context.extractImagePreview({ body: "Saved to /tmp/shot.png" }), "file:///tmp/shot.png")
+
+// normalizeItem preserves array execArgv as JSON and normalizes string urgency
+assert.strictEqual(context.normalizeItem({ key: "arr", execArgv: ["echo", "hi"] }, false).execArgv, '["echo","hi"]')
+assert.strictEqual(context.normalizeItem({ key: "urg", urgency: "critical" }, false).urgency, 2)
+assert.strictEqual(context.normalizeItem({ key: "low", urgency: "low" }, false).urgency, 0)
+
+// parseUserState rejects arrays for object map fields
+assert.strictEqual(Array.isArray(context.parseUserState('{"pinned":["a"]}').pinned), false)
+
+// wokeAt promotes old notification to Today
+{
+  const now = Math.floor(Date.now() / 1000)
+  const st = context.defaultUserState()
+  st.wokeAt.k = now
+  const r = context.filterNotifications([{ key: "k", app: "A", summary: "s", body: "", urgency: 1, ts: now - 90000 }], st, "All", "", now, {})
+  assert.strictEqual(r[0].sectionName, "Today")
+}
+
+// Pinned items remain standalone and are excluded from urgent group counts
+{
+  const grouped = context.groupNotifications([
+    { key: "p1", app: "Slack", sectionName: "Needs attention", isPinned: true, urgency: 1, ts: 40 },
+    { key: "u1", app: "Slack", sectionName: "Needs attention", isPinned: false, urgency: 2, ts: 30 },
+    { key: "u2", app: "Slack", sectionName: "Needs attention", isPinned: false, urgency: 2, ts: 20 },
+    { key: "u3", app: "Slack", sectionName: "Needs attention", isPinned: false, urgency: 2, ts: 10 }
+  ], {})
+  assert.strictEqual(grouped[0].key, "p1")
+  assert.strictEqual(!!grouped[0].isGroupHeader, false)
+  assert.strictEqual(grouped[1].key, "u1")
+  assert.strictEqual(grouped[1].isGroupHeader, true)
+  assert.strictEqual(grouped[1].groupDismissableCount, 3)
+  assert.strictEqual(grouped[1].groupKey, "Needs attention::Slack")
+}
+
 console.log("ok")

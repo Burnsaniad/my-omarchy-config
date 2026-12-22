@@ -66,9 +66,19 @@ function parseList(text) {
   return parseListChecked(text).list
 }
 
-function parseActions(raw) {
+function isPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v)
+}
+
+function isSystemApp(app) {
+  var norm = String(app || "").trim().toLowerCase()
+  return norm === "" || norm === "system" || norm === "notify-send"
+}
+
+function parseActions(raw, t) {
   var list = []
   if (!raw) return list
+  var defaultActionLabel = t ? t("action") : "Action"
 
   var acts = raw.actions || raw.actionList
   if (acts && typeof acts.count === "number") {
@@ -77,7 +87,7 @@ function parseActions(raw) {
       if (itm && (itm.id || itm.label)) {
         list.push({
           id: String(itm.id || itm.key || m),
-          label: String(itm.label || itm.text || itm.id || "Action"),
+          label: String(itm.label || itm.text || itm.id || defaultActionLabel),
           argv: itm.argv || null
         })
       }
@@ -91,7 +101,7 @@ function parseActions(raw) {
         if (acts[i] && (acts[i].id || acts[i].label)) {
           list.push({
             id: String(acts[i].id || acts[i].key || i),
-            label: String(acts[i].label || acts[i].text || acts[i].id || "Action"),
+            label: String(acts[i].label || acts[i].text || acts[i].id || defaultActionLabel),
             argv: acts[i].argv || null
           })
         }
@@ -127,7 +137,7 @@ function parseActions(raw) {
   if (list.length === 0 && raw.execArgv && raw.execArgv.length > 2) {
     list.push({
       id: "default",
-      label: "Open",
+      label: t ? t("open") : "Open",
       argv: raw.execArgv
     })
   }
@@ -174,7 +184,7 @@ function getCardActions(item, t) {
   }
 
   // 3. Real notification actions (only executable ones with argv, default, or exec_)
-  var realActions = parseActions(item)
+  var realActions = parseActions(item, t)
   for (var i = 0; i < realActions.length; i++) {
     var act = realActions[i]
     if (!act.argv && act.id !== "default" && String(act.id).indexOf("exec_") !== 0) continue
@@ -186,7 +196,7 @@ function getCardActions(item, t) {
 
   // 4. Default App focus action if no actions and has valid app
   var appName = (item.app || "").trim()
-  if (all.length === 0 && appName && appName !== "notify-send" && appName !== "System") {
+  if (all.length === 0 && !isSystemApp(appName)) {
     var appLabel = t ? t("openApp", { app: appName }) : ("Open " + appName)
     var appAction = { id: "default_open_app", label: appLabel, kind: "app", value: appName }
     all.push(appAction)
@@ -224,13 +234,15 @@ function extractImagePreview(raw) {
 
   // Fallback for persisted history items where Store.js clears raw.image:
   // look for a local screenshot/image file path in execActions, execArgv, or body.
+  // Strip http(s)/file/scheme URLs first so URLs like https://example.com/a.png never become file:////example.com/a.png
   var sources = [raw.execActions, raw.execArgv, raw.body, raw.rawBody]
   for (var i = 0; i < sources.length; i++) {
     var src = sources[i]
     if (!src) continue
     var text = typeof src === "string" ? src : JSON.stringify(src)
-    var m = text.match(/\/[^\s"'<>|\\]+\.(?:png|jpe?g|webp|gif|avif)(?=$|[\s"'<>|,)\\])/i)
-    if (m && m[0]) return "file://" + m[0]
+    var cleaned = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>|\\]+/gi, " ")
+    var m = cleaned.match(/(?:^|[\s"'<>|(\[,])(\/(?!\/)[^\s"'<>|\\]+\.(?:png|jpe?g|webp|gif|avif))(?=$|[\s"'<>|,)\\\]])/i)
+    if (m && m[1]) return "file://" + m[1]
   }
 
   return ""
@@ -256,13 +268,26 @@ function normalizeItem(raw, isLive) {
   var glyph = String(raw.glyph || "").slice(0, 32)
   var senderPid = Number(raw.senderPid || 0)
   if (!isFinite(senderPid) || senderPid < 0) senderPid = 0
-  var urgency = typeof raw.urgency === "number" ? raw.urgency : 1
+  var urgency = 1
+  if (typeof raw.urgency === "number" && isFinite(raw.urgency)) {
+    urgency = Math.max(0, Math.min(2, Math.floor(raw.urgency)))
+  } else if (typeof raw.urgency === "string") {
+    var ul = raw.urgency.trim().toLowerCase()
+    if (ul === "low" || ul === "0") urgency = 0
+    else if (ul === "critical" || ul === "urgent" || ul === "2") urgency = 2
+    else urgency = 1
+  }
   var ts = _normalizeTs(raw.ts) || _normalizeTs(raw.closed_ts)
   if (!ts && isLive) {
     if (Object.keys(_firstSeen).length > 2000) _firstSeen = Object.create(null)
     ts = _firstSeen[key] || (_firstSeen[key] = Math.floor(Date.now() / 1000))
   }
-  var execArgv = String(raw.execArgv || "")
+  var execArgv = ""
+  if (Array.isArray(raw.execArgv)) {
+    try { execArgv = JSON.stringify(raw.execArgv) } catch (e) { execArgv = "" }
+  } else if (raw.execArgv) {
+    execArgv = String(raw.execArgv)
+  }
   var link = String(raw.link || "")
 
   // Progress detection
@@ -351,14 +376,14 @@ function parseUserState(text) {
   if (!text || typeof text !== "string") return defaultUserState()
   try {
     var s = JSON.parse(text)
-    if (s && typeof s === "object" && !Array.isArray(s)) {
+    if (isPlainObject(s)) {
       var out = Object.assign({}, s)
-      out.pinned = (s.pinned && typeof s.pinned === "object") ? s.pinned : {}
-      out.snoozed = (s.snoozed && typeof s.snoozed === "object") ? s.snoozed : {}
-      out.wokeAt = (s.wokeAt && typeof s.wokeAt === "object") ? s.wokeAt : {}
-      out.mutedApps = (s.mutedApps && typeof s.mutedApps === "object") ? s.mutedApps : {}
-      out.readKeys = (s.readKeys && typeof s.readKeys === "object") ? s.readKeys : {}
-      out.deletedKeys = (s.deletedKeys && typeof s.deletedKeys === "object") ? s.deletedKeys : {}
+      out.pinned = isPlainObject(s.pinned) ? s.pinned : {}
+      out.snoozed = isPlainObject(s.snoozed) ? s.snoozed : {}
+      out.wokeAt = isPlainObject(s.wokeAt) ? s.wokeAt : {}
+      out.mutedApps = isPlainObject(s.mutedApps) ? s.mutedApps : {}
+      out.readKeys = isPlainObject(s.readKeys) ? s.readKeys : {}
+      out.deletedKeys = isPlainObject(s.deletedKeys) ? s.deletedKeys : {}
       out.clearedBefore = Number(s.clearedBefore || 0)
       out.focusUntil = Number(s.focusUntil || 0)
       out.focusPreset = String(s.focusPreset || "")
@@ -427,13 +452,16 @@ function isSameDay(ts1, ts2) {
          d1.getDate() === d2.getDate()
 }
 
-function classifySection(item, state, nowSec) {
+function classifySection(item, state, nowSec, effectiveTsOverride) {
   var pinned = isPinned(state, item.key)
   if (pinned || item.urgency === 2) {
     return "Needs attention"
   }
-  var now = nowSec || (Date.now() / 1000)
-  if (isSameDay(item.ts, now)) {
+  var now = (typeof nowSec === "number" && isFinite(nowSec) && nowSec > 0) ? nowSec : (Date.now() / 1000)
+  var ts = (typeof effectiveTsOverride === "number" && isFinite(effectiveTsOverride) && effectiveTsOverride > 0)
+    ? effectiveTsOverride
+    : item.ts
+  if (isSameDay(ts, now)) {
     return "Today"
   }
   return "Earlier"
@@ -492,12 +520,13 @@ function filterNotifications(items, state, activeFilter, searchQuery, nowSec, un
     }
 
     // Attach section property for ListView
+    var effectiveTs = Math.max(item.ts || 0, Number((state && state.wokeAt && state.wokeAt[item.key]) || 0))
     var clone = Object.assign({}, item)
-    clone.sectionName = classifySection(item, state, nowSec)
+    clone.effectiveTs = effectiveTs
+    clone.sectionName = classifySection(item, state, nowSec, effectiveTs)
     clone.isRead = read
     clone.isPinned = pinned
     clone.isSnoozed = currentlySnoozed
-    clone.effectiveTs = Math.max(item.ts || 0, Number((state && state.wokeAt && state.wokeAt[item.key]) || 0))
     out.push(clone)
   }
 
@@ -512,7 +541,11 @@ function filterNotifications(items, state, activeFilter, searchQuery, nowSec, un
   return out
 }
 
-// Groups notifications by app if an app has 3 or more items within each section
+function groupKeyFor(sectionName, appName) {
+  return String(sectionName || "Today") + "::" + String(appName || "Other")
+}
+
+// Groups non-pinned notifications by app if an app has 3 or more items within each section
 function groupNotifications(items, expandedApps) {
   expandedApps = expandedApps || {}
 
@@ -530,9 +563,12 @@ function groupNotifications(items, expandedApps) {
 
   var out = []
   for (var s = 0; s < sectionOrder.length; s++) {
-    var secItems = sectionGroups[sectionOrder[s]]
+    var secName = sectionOrder[s]
+    var secItems = sectionGroups[secName]
     var appCounts = {}
     for (var a = 0; a < secItems.length; a++) {
+      // Keep pinned cards standalone so they are never hidden inside collapsed groups or counted in "Dismiss all"
+      if (secItems[a].isPinned) continue
       var app = secItems[a].app || "Other"
       appCounts[app] = (appCounts[app] || 0) + 1
     }
@@ -540,26 +576,34 @@ function groupNotifications(items, expandedApps) {
     var seenGroupLeaders = {}
     for (var j = 0; j < secItems.length; j++) {
       var it = secItems[j]
+      if (it.isPinned) {
+        out.push(it)
+        continue
+      }
       var appName = it.app || "Other"
       var totalForApp = appCounts[appName] || 0
 
       if (totalForApp >= 3) {
         if (!seenGroupLeaders[appName]) {
           seenGroupLeaders[appName] = true
-          var isExpanded = !!expandedApps[appName]
+          var gKey = groupKeyFor(secName, appName)
+          var isExpanded = !!expandedApps[gKey]
           var leader = Object.assign({}, it)
           leader.isGroupHeader = true
+          leader.groupKey = gKey
           leader.groupTotal = totalForApp
           leader.groupExtraCount = totalForApp - 1
+          leader.groupDismissableCount = totalForApp
           leader.groupExpanded = isExpanded
           out.push(leader)
 
           if (isExpanded) {
             for (var k = j + 1; k < secItems.length; k++) {
-              if ((secItems[k].app || "Other") === appName) {
+              if (!secItems[k].isPinned && (secItems[k].app || "Other") === appName) {
                 var child = Object.assign({}, secItems[k])
                 child.isGroupHeader = false
                 child.isGroupChild = true
+                child.groupKey = gKey
                 out.push(child)
               }
             }

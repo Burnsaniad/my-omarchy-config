@@ -23,15 +23,65 @@ Item {
   property var rawNotifications: []
   property bool rawNotificationsLoaded: false
   property bool notificationsComplete: false
+  property var externalUserState: null
+  property bool externalUserStateLoaded: false
   property bool userStateLoaded: false
   property var userState: Model.defaultUserState()
+  property var dirtyStateFields: ({})
   property string activeFilter: "All"
   property string activeAppFilter: ""
   property string searchQuery: ""
   property var expandedApps: ({})
 
+  signal localUserStateUpdated(var nextState)
+
+  onExternalUserStateChanged: {
+    if (!panelRoot.externalUserState || panelRoot.externalUserState === panelRoot.userState) return
+    var incoming = Object.assign({}, panelRoot.externalUserState)
+    for (var field in panelRoot.dirtyStateFields) {
+      if (panelRoot.dirtyStateFields[field]) {
+        incoming[field] = panelRoot.userState[field]
+      }
+    }
+    panelRoot.userState = incoming
+    panelRoot.userStateLoaded = true
+    panelRoot.expireSnoozes()
+    if (panelRoot.rawNotificationsLoaded) panelRoot.pruneUserState()
+  }
+
+  onExternalUserStateLoadedChanged: {
+    if (panelRoot.externalUserStateLoaded) panelRoot.userStateLoaded = true
+  }
+
   // Snapshot of unread keys at the moment panel was opened
   property var unreadAtOpen: ({})
+
+  function showTip(item, text) {
+    if (!panelRoot.bar || !item || !text) return
+    if (typeof panelRoot.bar.showTooltip === "function") panelRoot.bar.showTooltip(item, text)
+  }
+
+  function hideTip(item) {
+    if (!panelRoot.bar || !item) return
+    if (typeof panelRoot.bar.hideTooltip === "function") panelRoot.bar.hideTooltip(item)
+  }
+
+  function showInfoToast(message) {
+    if (!message) return
+    panelRoot.infoToastMessage = message
+    panelRoot.infoToastVisible = true
+    infoToastTimer.restart()
+  }
+
+  property string infoToastMessage: ""
+  property bool infoToastVisible: false
+
+  Timer {
+    id: infoToastTimer
+    interval: 1800
+    repeat: false
+    onTriggered: panelRoot.infoToastVisible = false
+  }
 
   // Track active text input focus for PanelKeyCatcher
   readonly property bool isInputActive: searchInput.activeFocus || (Window.activeFocusItem && (Window.activeFocusItem instanceof TextInput || Window.activeFocusItem.hasOwnProperty("cursorPosition")))
@@ -56,11 +106,6 @@ Item {
     repeat: true
     onTriggered: {
       panelRoot.currentEpochSec = Math.floor(Date.now() / 1000)
-      // Reconcile focus expiry if past focusUntil
-      if (panelRoot.dndActive && panelRoot.userState.focusUntil > 0 && panelRoot.currentEpochSec >= panelRoot.userState.focusUntil) {
-        panelRoot.setFocusDuration(-1)
-      }
-
     }
   }
 
@@ -87,10 +132,12 @@ Item {
       }
     }
     if (!changed) return
-    panelRoot.userState.snoozed = s
-    panelRoot.userState.readKeys = rk
-    panelRoot.userState.wokeAt = w
-    panelRoot.userStateChanged()
+    var next = Object.assign({}, panelRoot.userState, { snoozed: s, readKeys: rk, wokeAt: w })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("snoozed")
+    panelRoot.markStateDirty("readKeys")
+    panelRoot.markStateDirty("wokeAt")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
   }
 
@@ -113,8 +160,31 @@ Item {
   property string undoMessage: ""
   property bool undoVisible: false
   property string pendingKind: ""      // "", "delete", "clear"
-  property string toastKind: ""        // "", "delete", "clear", "mute:<app>", "info"
-  property real prevClearedBefore: 0
+  property string toastKind: ""        // "", "delete", "clear", "mute:<app>"
+  property int undoDurationMs: 5000
+  property real undoProgress: 0
+  property bool pendingClearAll: false
+
+  NumberAnimation {
+    id: undoProgressAnim
+    target: panelRoot
+    property: "undoProgress"
+    from: 1.0
+    to: 0.0
+    duration: panelRoot.undoDurationMs
+    easing.type: Easing.Linear
+  }
+
+  function restartUndoCountdown() {
+    undoTimer.restart()
+    undoProgressAnim.restart()
+  }
+
+  function stopUndoCountdown() {
+    undoTimer.stop()
+    undoProgressAnim.stop()
+    panelRoot.undoProgress = 0
+  }
 
   // Non-destructive active notifications (filters out pending deletes)
   readonly property var activeNotifications: {
@@ -190,6 +260,7 @@ Item {
         isGroupHeader: Boolean(it.isGroupHeader),
         isGroupChild: Boolean(it.isGroupChild),
         groupExtraCount: Number(it.groupExtraCount || 0),
+        groupDismissableCount: Number(it.groupDismissableCount || 0),
         groupExpanded: Boolean(it.groupExpanded)
       }
 
@@ -204,7 +275,8 @@ Item {
               currentItem.isGroupHeader !== rowData.isGroupHeader ||
               currentItem.isGroupChild !== rowData.isGroupChild ||
               currentItem.groupExpanded !== rowData.groupExpanded ||
-              currentItem.groupExtraCount !== rowData.groupExtraCount) {
+              currentItem.groupExtraCount !== rowData.groupExtraCount ||
+              currentItem.groupDismissableCount !== rowData.groupDismissableCount) {
             notifListModel.set(i, rowData)
           }
         } else {
@@ -226,6 +298,14 @@ Item {
       } else {
         notifListModel.append(rowData)
       }
+    }
+
+    if (notifListModel.count === 0) {
+      notifListView.currentIndex = -1
+    } else if (notifListView.currentIndex < 0) {
+      notifListView.currentIndex = 0
+    } else if (notifListView.currentIndex >= notifListModel.count) {
+      notifListView.currentIndex = notifListModel.count - 1
     }
   }
 
@@ -277,9 +357,9 @@ Item {
   }
 
   readonly property color foreground: Commons.Color.foreground
-  readonly property color dimColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.65)
-  readonly property color subtleBg: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.055)
-  readonly property color subtleBorder: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
+  readonly property color dimColor: Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.65)
+  readonly property color subtleBg: Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.055)
+  readonly property color subtleBorder: Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.12)
 
   Commons.Translations {
     id: strings
@@ -309,11 +389,57 @@ Item {
     if (next > 0 && audioSink.audio.muted) audioSink.audio.muted = false
   }
 
+  // Live status for Night Light & Keep Awake quick toggles
+  property bool nightLightActive: false
+  property bool keepAwakeActive: false
+
+  Process {
+    id: idleStatusProc
+    command: ["omarchy", "toggle", "idle", "status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var p = JSON.parse(text.trim())
+          panelRoot.keepAwakeActive = !!p.enabled
+        } catch (e) {}
+      }
+    }
+  }
+
+  Process {
+    id: nightLightStatusProc
+    command: ["omarchy", "toggle", "nightlight", "--status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var p = JSON.parse(text.trim())
+          panelRoot.nightLightActive = !!p.enabled
+        } catch (e) {}
+      }
+    }
+  }
+
+  Timer {
+    id: toggleStatusRefreshTimer
+    interval: 350
+    repeat: false
+    onTriggered: panelRoot.refreshQuickToggleStatus()
+  }
+
+  function refreshQuickToggleStatus() {
+    if (!idleStatusProc.running) idleStatusProc.running = true
+    if (!nightLightStatusProc.running) nightLightStatusProc.running = true
+  }
+
   function runQuickManage(action) {
     if (action === "toggle-nightlight") {
+      panelRoot.nightLightActive = !panelRoot.nightLightActive
       Quickshell.execDetached(["omarchy", "toggle", "nightlight"])
+      toggleStatusRefreshTimer.restart()
     } else if (action === "toggle-idle") {
+      panelRoot.keepAwakeActive = !panelRoot.keepAwakeActive
       Quickshell.execDetached(["omarchy", "toggle", "idle"])
+      toggleStatusRefreshTimer.restart()
     } else if (action === "snip") {
       panelRoot.closeRequested()
       Quickshell.execDetached(["sh", "-c", "sleep 0.3; exec omarchy capture screenshot smart copy"])
@@ -440,41 +566,28 @@ Item {
     }
     panelRoot.unreadAtOpen = ({})
     if (changed) {
-      panelRoot.userState.readKeys = rk
+      var next = Object.assign({}, panelRoot.userState, { readKeys: rk })
+      panelRoot.userState = next
+      panelRoot.markStateDirty("readKeys")
+      panelRoot.localUserStateUpdated(next)
       for (var j = 0; j < notifListModel.count; j++) {
         if (!notifListModel.get(j).isRead) notifListModel.setProperty(j, "isRead", true)
       }
-      panelRoot.userStateChanged()
+      panelRoot.hideTip(markReadBtn)
       panelRoot.saveState()
     }
   }
 
   // ---------------------------------------------------------------------------
-  // STATE PERSISTENCE & DEBOUNCING
+  // STATE PERSISTENCE & DEBOUNCING (all writes locked via manage.py merge-state)
   // ---------------------------------------------------------------------------
   readonly property string manageScript: decodeURIComponent(Qt.resolvedUrl("manage.py").toString().replace(/^file:\/\//, ""))
-  readonly property string stateFilePath: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/notifications/user-state.json"
-  property string lastSerializedState: ""
 
-  FileView {
-    id: userStateFile
-    path: panelRoot.stateFilePath
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      panelRoot.userStateLoaded = true
-      var txt = text()
-      if (txt && txt.trim() === panelRoot.lastSerializedState.trim()) {
-        return // Ignore reload triggered by our own serialization write
-      }
-      panelRoot.userState = Model.parseUserState(txt)
-      panelRoot.expireSnoozes()
-      if (panelRoot.rawNotificationsLoaded) panelRoot.pruneUserState()
-    }
-    onLoadFailed: {
-      panelRoot.userStateLoaded = true
-    }
+  function markStateDirty(field) {
+    if (!field) return
+    var d = Object.assign({}, panelRoot.dirtyStateFields)
+    d[field] = true
+    panelRoot.dirtyStateFields = d
   }
 
   Timer {
@@ -487,9 +600,17 @@ Item {
   function saveStateNow() {
     saveStateDebounceTimer.stop()
     if (!panelRoot.userStateLoaded) return
-    var jsonText = Model.serializeUserState(panelRoot.userState)
-    panelRoot.lastSerializedState = jsonText
-    userStateFile.setText(jsonText)
+    var patch = {}
+    var hasDirty = false
+    for (var field in panelRoot.dirtyStateFields) {
+      if (panelRoot.dirtyStateFields[field]) {
+        patch[field] = panelRoot.userState[field]
+        hasDirty = true
+      }
+    }
+    if (!hasDirty) return
+    panelRoot.dirtyStateFields = ({})
+    Quickshell.execDetached(["python3", panelRoot.manageScript, "merge-state", "--", JSON.stringify(patch)])
   }
 
   function saveState() {
@@ -502,47 +623,52 @@ Item {
     for (var i = 0; i < panelRoot.rawNotifications.length; i++) {
       if (panelRoot.rawNotifications[i] && panelRoot.rawNotifications[i].key) present[panelRoot.rawNotifications[i].key] = true
     }
+
+    // Keep committedDeletes bounded by cap only (never drop on !present, because the
+    // daemon keeps history in memory and may re-dump deleted keys on the next notify-send).
+    var committedKeys = Object.keys(panelRoot.committedDeletes)
+    if (committedKeys.length > 2000) {
+      var committedList = []
+      for (var ckIdx = 0; ckIdx < committedKeys.length; ckIdx++) {
+        var ck = committedKeys[ckIdx]
+        var cv = panelRoot.committedDeletes[ck]
+        committedList.push({ k: ck, ts: typeof cv === "number" ? cv : 0 })
+      }
+      committedList.sort(function(a, b) { return a.ts - b.ts })
+      var nextCommitted = {}
+      for (var ct = committedList.length - 2000; ct < committedList.length; ct++) {
+        nextCommitted[committedList[ct].k] = panelRoot.committedDeletes[committedList[ct].k]
+      }
+      panelRoot.committedDeletes = nextCommitted
+    }
+
+    var nextState = Object.assign({}, panelRoot.userState)
     var changed = false
     var fields = ["pinned", "snoozed", "wokeAt", "readKeys"]
     for (var fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
       var field = fields[fieldIndex]
-      var values = panelRoot.userState[field] || {}
-      for (var key in values) {
-        if (!present[key]) {
-          delete values[key]
-          changed = true
+      var orig = panelRoot.userState[field] || {}
+      var pruned = {}
+      var fieldChanged = false
+      for (var key in orig) {
+        if (present[key]) {
+          pruned[key] = orig[key]
+        } else {
+          fieldChanged = true
         }
       }
-      panelRoot.userState[field] = values
+      if (fieldChanged) {
+        nextState[field] = pruned
+        panelRoot.markStateDirty(field)
+        changed = true
+      }
     }
 
-    // Only drop tombstones whose notification is gone from both files, with a hard safety cap of 2000
-    var dk = panelRoot.userState.deletedKeys || {}
-    var kept = {}
-    var dropped = false
-    var keptList = []
-    for (var dkKey in dk) {
-      if (present[dkKey]) {
-        kept[dkKey] = dk[dkKey]
-        keptList.push({ k: dkKey, ts: typeof dk[dkKey] === "number" ? dk[dkKey] : 0 })
-      } else {
-        dropped = true
-      }
-    }
-    if (keptList.length > 2000) {
-      keptList.sort(function(a, b) { return a.ts - b.ts })
-      kept = {}
-      for (var t = keptList.length - 2000; t < keptList.length; t++) {
-        kept[keptList[t].k] = dk[keptList[t].k]
-      }
-      dropped = true
-    }
-    if (dropped) {
-      panelRoot.userState.deletedKeys = kept
-      changed = true
-    }
+    // deletedKeys are owned permanently by SQLite store.db (manage.py); state-snapshot.json
+    // already carries all tombstones matching the current feed plus the 500 most recent.
     if (changed) {
-      panelRoot.userStateChanged()
+      panelRoot.userState = nextState
+      panelRoot.localUserStateUpdated(nextState)
       panelRoot.saveState()
     }
   }
@@ -560,7 +686,7 @@ Item {
 
   function markVisibleAsRead() {
     if (!panelRoot.panelOpened || notifListModel.count === 0) return
-    if (!panelRoot.userState.readKeys) panelRoot.userState.readKeys = {}
+    var rk = Object.assign({}, panelRoot.userState.readKeys || {})
 
     var topY = notifListView.contentY
     var bottomY = topY + notifListView.height
@@ -583,14 +709,14 @@ Item {
         if (data && data.isGroupHeader && !data.groupExpanded) {
           for (var g = 0; g < panelRoot.filteredList.length; g++) {
             var x = panelRoot.filteredList[g]
-            if (x.app === data.app && x.sectionName === data.sectionName) {
+            if (!x.isPinned && x.app === data.app && x.sectionName === data.sectionName) {
               keysToMark.push(x.key)
             }
           }
         }
         for (var q = 0; q < keysToMark.length; q++) {
-          if (!panelRoot.userState.readKeys[keysToMark[q]]) {
-            panelRoot.userState.readKeys[keysToMark[q]] = true
+          if (!rk[keysToMark[q]]) {
+            rk[keysToMark[q]] = true
             changed = true
           }
         }
@@ -599,7 +725,10 @@ Item {
     }
 
     if (changed) {
-      panelRoot.userStateChanged()
+      var next = Object.assign({}, panelRoot.userState, { readKeys: rk })
+      panelRoot.userState = next
+      panelRoot.markStateDirty("readKeys")
+      panelRoot.localUserStateUpdated(next)
       panelRoot.saveState()
     }
   }
@@ -610,6 +739,7 @@ Item {
       panelRoot.currentEpochSec = nowSec
       panelRoot.filterEpochSec = nowSec
       panelRoot.expireSnoozes()
+      panelRoot.refreshQuickToggleStatus()
       // 1. Take snapshot of currently unread items so Unread chip doesn't vanish while open
       var unreadMap = {}
       for (var i = 0; i < panelRoot.rawNotifications.length; i++) {
@@ -620,18 +750,19 @@ Item {
       }
       panelRoot.unreadAtOpen = unreadMap
       readTimer.restart()
-      notifListView.currentIndex = 0
+      notifListView.currentIndex = notifListModel.count > 0 ? 0 : -1
     } else {
       // Commit any pending deletions when panel closes
       panelRoot.commitPendingDeletes()
       if (saveStateDebounceTimer.running) panelRoot.saveStateNow()
-      focusMenuOverlay.visible = false
-      mutedAppsOverlay.visible = false
+      panelRoot.dismissOverlay()
+      panelRoot.hideTip(markReadBtn)
       panelRoot.activeFilter = "All"
       panelRoot.activeAppFilter = ""
       panelRoot.searchQuery = ""
       searchInput.text = ""
       panelRoot.expandedApps = ({})
+      panelRoot.infoToastVisible = false
     }
   }
 
@@ -639,13 +770,16 @@ Item {
     panelRoot.rawNotificationsLoaded = true
     panelRoot.pruneUserState()
     if (panelOpened) {
-      // Add any newly arrived unread notifications to snapshot so they don't vanish immediately
+      // Replace unreadAtOpen immutably so QML bindings re-evaluate
+      var nextUnread = null
       for (var i = 0; i < panelRoot.rawNotifications.length; i++) {
         var k = panelRoot.rawNotifications[i].key
         if (k && !Model.isRead(panelRoot.userState, k) && !panelRoot.unreadAtOpen[k]) {
-          panelRoot.unreadAtOpen[k] = true
+          if (!nextUnread) nextUnread = Object.assign({}, panelRoot.unreadAtOpen)
+          nextUnread[k] = true
         }
       }
+      if (nextUnread) panelRoot.unreadAtOpen = nextUnread
       readTimer.restart()
     }
   }
@@ -678,7 +812,7 @@ Item {
     if (panelRoot.pendingKind !== "clear") panelRoot.pendingKind = "delete"
     panelRoot.toastKind = panelRoot.pendingKind
     panelRoot.undoVisible = true
-    undoTimer.restart()
+    panelRoot.restartUndoCountdown()
   }
 
   function dismissGroup(app, sectionName) {
@@ -706,7 +840,7 @@ Item {
     if (panelRoot.pendingKind !== "clear") panelRoot.pendingKind = "delete"
     panelRoot.toastKind = panelRoot.pendingKind
     panelRoot.undoVisible = true
-    undoTimer.restart()
+    panelRoot.restartUndoCountdown()
   }
 
   function clearVisibleNonPinned() {
@@ -738,18 +872,16 @@ Item {
     var hasSnoozed = Object.keys(panelRoot.userState.snoozed || {}).length > 0
     var isClearAll = (panelRoot.activeFilter === "All" && panelRoot.searchQuery === "" && panelRoot.activeAppFilter === "" &&
                       !hasPinned && !hasSnoozed && panelRoot.countMuted === 0)
+    // Defer writing clearedBefore until commitPendingDeletes() so Undo never corrupts it
     if (isClearAll) {
-      panelRoot.prevClearedBefore = Number(panelRoot.userState.clearedBefore || 0)
-      panelRoot.userState.clearedBefore = Math.floor(Date.now() / 1000)
-      panelRoot.userStateChanged()
-      panelRoot.saveState()
+      panelRoot.pendingClearAll = true
     }
 
-    panelRoot.undoMessage = strings.tn("notificationsCleared", toClear.length).arg(toClear.length)
+    panelRoot.undoMessage = strings.tn("notificationsCleared", newDeletes.length).arg(newDeletes.length)
     panelRoot.pendingKind = isClearAll ? "clear" : "delete"
     panelRoot.toastKind = panelRoot.pendingKind
     panelRoot.undoVisible = true
-    undoTimer.restart()
+    panelRoot.restartUndoCountdown()
   }
 
   function commitPendingDeletes() {
@@ -757,23 +889,30 @@ Item {
       panelRoot.undoVisible = false
       panelRoot.pendingKind = ""
       panelRoot.toastKind = ""
+      panelRoot.pendingClearAll = false
+      panelRoot.stopUndoCountdown()
       return
     }
     var keys = panelRoot.pendingDeletes.slice()
-    var isClearAll = (panelRoot.pendingKind === "clear")
+    var isClearAll = (panelRoot.pendingKind === "clear" || panelRoot.pendingClearAll)
     var nowSec = Math.floor(Date.now() / 1000)
     var committed = Object.assign({}, panelRoot.committedDeletes)
     var deleted = Object.assign({}, panelRoot.userState.deletedKeys || {})
     for (var i = 0; i < keys.length; i++) {
-      committed[keys[i]] = true
+      committed[keys[i]] = nowSec
       deleted[keys[i]] = nowSec
     }
     panelRoot.committedDeletes = committed
-    panelRoot.userState.deletedKeys = deleted
+
+    var nextPatch = { deletedKeys: deleted }
+    panelRoot.markStateDirty("deletedKeys")
     if (isClearAll) {
-      panelRoot.userState.clearedBefore = Math.max(Number(panelRoot.userState.clearedBefore || 0), nowSec)
+      nextPatch.clearedBefore = Math.max(Number(panelRoot.userState.clearedBefore || 0), nowSec)
+      panelRoot.markStateDirty("clearedBefore")
     }
-    panelRoot.userStateChanged()
+    var nextState = Object.assign({}, panelRoot.userState, nextPatch)
+    panelRoot.userState = nextState
+    panelRoot.localUserStateUpdated(nextState)
     panelRoot.saveStateNow()
 
     if (isClearAll) {
@@ -783,20 +922,19 @@ Item {
     }
     panelRoot.pendingDeletes = []
     panelRoot.pendingDeletesMap = ({})
+    panelRoot.pendingClearAll = false
     panelRoot.undoVisible = false
     panelRoot.pendingKind = ""
     panelRoot.toastKind = ""
-    undoTimer.stop()
+    panelRoot.stopUndoCountdown()
   }
 
   function performUndo() {
     var keepPending = false
     if (panelRoot.toastKind === "clear") {
-      panelRoot.userState.clearedBefore = panelRoot.prevClearedBefore
-      panelRoot.userStateChanged()
-      panelRoot.saveState()
       panelRoot.pendingDeletes = []
       panelRoot.pendingDeletesMap = ({})
+      panelRoot.pendingClearAll = false
       panelRoot.pendingKind = ""
     } else if (panelRoot.toastKind.indexOf("mute:") === 0) {
       panelRoot.unmuteApp(panelRoot.toastKind.slice(5))
@@ -807,7 +945,7 @@ Item {
       panelRoot.pendingKind = ""
     }
     panelRoot.toastKind = ""
-    undoTimer.stop()
+    panelRoot.stopUndoCountdown()
     if (keepPending) {
       var n = panelRoot.pendingDeletes.length
       panelRoot.undoMessage = panelRoot.pendingKind === "clear"
@@ -815,7 +953,7 @@ Item {
         : strings.tn("notificationsDismissed", n).arg(n)
       panelRoot.toastKind = panelRoot.pendingKind || "delete"
       panelRoot.undoVisible = true
-      undoTimer.restart()
+      panelRoot.restartUndoCountdown()
     } else {
       panelRoot.undoVisible = false
     }
@@ -823,7 +961,7 @@ Item {
 
   Timer {
     id: undoTimer
-    interval: 5000
+    interval: panelRoot.undoDurationMs
     repeat: false
     onTriggered: panelRoot.commitPendingDeletes()
   }
@@ -833,8 +971,10 @@ Item {
     var p = Object.assign({}, panelRoot.userState.pinned)
     if (p[key]) delete p[key]
     else p[key] = true
-    panelRoot.userState.pinned = p
-    panelRoot.userStateChanged()
+    var next = Object.assign({}, panelRoot.userState, { pinned: p })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("pinned")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
   }
 
@@ -842,51 +982,66 @@ Item {
     if (!key) return
     var s = Object.assign({}, panelRoot.userState.snoozed)
     s[key] = Math.floor(Date.now() / 1000) + seconds
-    panelRoot.userState.snoozed = s
-    panelRoot.userStateChanged()
+    var next = Object.assign({}, panelRoot.userState, { snoozed: s })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("snoozed")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
   }
 
   function wakeItem(key) {
     if (!key) return
+    var nowSec = Math.floor(Date.now() / 1000)
     var s = Object.assign({}, panelRoot.userState.snoozed)
+    var w = Object.assign({}, panelRoot.userState.wokeAt)
+    var rk = Object.assign({}, panelRoot.userState.readKeys)
     delete s[key]
-    panelRoot.userState.snoozed = s
-    if (panelRoot.userState.readKeys) delete panelRoot.userState.readKeys[key]
-    panelRoot.userStateChanged()
+    delete rk[key]
+    w[key] = nowSec
+    var next = Object.assign({}, panelRoot.userState, { snoozed: s, wokeAt: w, readKeys: rk })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("snoozed")
+    panelRoot.markStateDirty("wokeAt")
+    panelRoot.markStateDirty("readKeys")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
   }
 
   function muteApp(app) {
-    if (!app || app === "System") return
+    if (!app || Model.isSystemApp(app)) return
     var m = Object.assign({}, panelRoot.userState.mutedApps)
     m[app] = true
-    panelRoot.userState.mutedApps = m
-    panelRoot.userStateChanged()
+    var next = Object.assign({}, panelRoot.userState, { mutedApps: m })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("mutedApps")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
 
     panelRoot.undoMessage = strings.t("mutedApp").arg(app)
     panelRoot.toastKind = "mute:" + app
     panelRoot.undoVisible = true
-    undoTimer.restart()
+    panelRoot.restartUndoCountdown()
   }
 
   function unmuteApp(app) {
     if (!app) return
     var m = Object.assign({}, panelRoot.userState.mutedApps)
     delete m[app]
-    panelRoot.userState.mutedApps = m
     if (Object.keys(m).length === 0) {
       mutedAppsOverlay.visible = false
     }
-    panelRoot.userStateChanged()
+    var next = Object.assign({}, panelRoot.userState, { mutedApps: m })
+    panelRoot.userState = next
+    panelRoot.markStateDirty("mutedApps")
+    panelRoot.localUserStateUpdated(next)
     panelRoot.saveState()
   }
 
-  function toggleGroup(app) {
+  function toggleGroup(app, sectionName) {
     if (!app) return
+    var gKey = Model.groupKeyFor(sectionName || "Today", app)
     var ex = Object.assign({}, panelRoot.expandedApps)
-    ex[app] = !ex[app]
+    ex[gKey] = !ex[gKey]
     panelRoot.expandedApps = ex
   }
 
@@ -916,25 +1071,54 @@ Item {
     }
   }
 
+  property var pendingFocusBackup: null
+
+  Process {
+    id: focusProc
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        if (panelRoot.pendingFocusBackup) {
+          var restored = Object.assign({}, panelRoot.userState, panelRoot.pendingFocusBackup)
+          panelRoot.userState = restored
+          panelRoot.localUserStateUpdated(restored)
+        }
+        panelRoot.showInfoToast(strings.t("focusFailed"))
+      }
+      panelRoot.pendingFocusBackup = null
+    }
+  }
+
   function setFocusDuration(seconds, presetKey) {
     focusMenuOverlay.visible = false
     var now = Math.floor(Date.now() / 1000)
+    var resolvedPreset = ""
 
-    if (seconds > 0) {
-      panelRoot.userState.focusUntil = now + seconds
-      panelRoot.userState.focusPreset = presetKey || String(seconds)
-    } else if (seconds === 0) {
-      panelRoot.userState.focusUntil = 0
-      panelRoot.userState.focusPreset = "0"
-    } else {
-      panelRoot.userState.focusUntil = 0
-      panelRoot.userState.focusPreset = ""
+    panelRoot.pendingFocusBackup = {
+      focusUntil: Number(panelRoot.userState.focusUntil || 0),
+      focusPreset: String(panelRoot.userState.focusPreset || "")
     }
 
-    panelRoot.userStateChanged()
-    panelRoot.saveState()
+    var nextPatch
+    if (seconds > 0) {
+      resolvedPreset = presetKey || String(seconds)
+      nextPatch = { focusUntil: now + seconds, focusPreset: resolvedPreset }
+    } else if (seconds === 0) {
+      resolvedPreset = "0"
+      nextPatch = { focusUntil: 0, focusPreset: "0" }
+    } else {
+      nextPatch = { focusUntil: 0, focusPreset: "" }
+    }
 
-    Quickshell.execDetached(["python3", panelRoot.manageScript, "set-focus", "--", String(seconds)])
+    var nextState = Object.assign({}, panelRoot.userState, nextPatch)
+    panelRoot.userState = nextState
+    panelRoot.localUserStateUpdated(nextState)
+
+    // Let manage.py be the authoritative writer of focusUntil/focusPreset under state_lock
+    var cmd = ["python3", panelRoot.manageScript, "set-focus", "--", String(seconds)]
+    if (seconds > 0 && resolvedPreset) cmd.push(resolvedPreset)
+    focusProc.command = cmd
+    focusProc.running = false
+    focusProc.running = true
   }
 
   function formatExpiryClock(epochSec) {
@@ -959,38 +1143,102 @@ Item {
       var remaining = Math.max(0, panelRoot.userState.focusUntil - panelRoot.currentEpochSec)
       if (remaining <= 0) return strings.t("focus")
       var mins = Math.ceil(remaining / 60)
-      if (mins < 60) return mins + "m"
+      if (mins < 60) return strings.t("focusMinsShort").arg(mins)
       var hrs = Math.floor(mins / 60)
       var remMins = mins % 60
-      return remMins > 0 ? (hrs + "h " + remMins + "m") : (hrs + "h")
+      return remMins > 0
+        ? strings.t("focusHoursMinsShort").arg(hrs).arg(remMins)
+        : strings.t("focusHoursShort").arg(hrs)
     }
     return strings.t("focusOn")
   }
 
   // ---------------------------------------------------------------------------
-  // ROOT-LEVEL OVERLAY POSITIONING (FOCUS MENU & MUTED APPS)
+  // ROOT-LEVEL OVERLAY POSITIONING (FOCUS, MUTED APPS, SNOOZE, MORE, SHORTCUTS)
   // ---------------------------------------------------------------------------
   property real focusMenuX: 0
   property real focusMenuY: 0
   property real mutedAppsX: 0
   property real mutedAppsY: 0
+  property real snoozeMenuX: 0
+  property real snoozeMenuY: 0
+  property string snoozeTargetKey: ""
+  property bool snoozeTargetIsSnoozed: false
+  property real moreMenuX: 0
+  property real moreMenuY: 0
+  property string moreTargetKey: ""
+  property var moreTargetActions: []
+
+  function dismissOverlay() {
+    var closed = false
+    if (snoozeMenuOverlay.visible) { snoozeMenuOverlay.visible = false; closed = true }
+    if (moreMenuOverlay.visible) { moreMenuOverlay.visible = false; closed = true }
+    if (focusMenuOverlay.visible) { focusMenuOverlay.visible = false; closed = true }
+    if (mutedAppsOverlay.visible) { mutedAppsOverlay.visible = false; closed = true }
+    if (shortcutsOverlay.visible) { shortcutsOverlay.visible = false; closed = true }
+    return closed
+  }
 
   function openFocusMenu() {
-    mutedAppsOverlay.visible = false
+    panelRoot.dismissOverlay()
     var pt = focusBtn.mapToItem(panelRoot, 0, focusBtn.height + Style.space(6))
     var boxW = Style.space(220)
     panelRoot.focusMenuX = Math.max(Style.space(8), Math.min(panelRoot.width - boxW - Style.space(8), pt.x + focusBtn.width - boxW))
-    panelRoot.focusMenuY = pt.y
+    panelRoot.focusMenuY = Math.max(Style.space(8), pt.y)
     focusMenuOverlay.visible = true
   }
 
   function openMutedApps() {
-    focusMenuOverlay.visible = false
+    panelRoot.dismissOverlay()
     var pt = mutedAppsBtn.mapToItem(panelRoot, 0, mutedAppsBtn.height + Style.space(6))
     var boxW = Style.space(240)
     panelRoot.mutedAppsX = Math.max(Style.space(8), Math.min(panelRoot.width - boxW - Style.space(8), pt.x + mutedAppsBtn.width - boxW))
-    panelRoot.mutedAppsY = pt.y
+    panelRoot.mutedAppsY = Math.max(Style.space(8), pt.y)
     mutedAppsOverlay.visible = true
+  }
+
+  function openSnoozeMenu(anchorItem, key, isSnoozed, localX, localY) {
+    panelRoot.dismissOverlay()
+    if (!anchorItem || !key) return
+    panelRoot.snoozeTargetKey = key
+    panelRoot.snoozeTargetIsSnoozed = !!isSnoozed
+    var boxW = Style.space(140)
+    var boxH = isSnoozed ? Style.space(48) : Style.space(104)
+    var pt = (localX >= 0 && localY >= 0)
+      ? anchorItem.mapToItem(panelRoot, localX, localY)
+      : anchorItem.mapToItem(panelRoot, anchorItem.width - boxW, anchorItem.height + Style.space(4))
+    var x = Math.max(Style.space(8), Math.min(panelRoot.width - boxW - Style.space(8), pt.x))
+    var y = pt.y
+    if (y + boxH > panelRoot.height - Style.space(8)) {
+      y = (localX >= 0 && localY >= 0) ? (pt.y - boxH) : (anchorItem.mapToItem(panelRoot, 0, -boxH - Style.space(4)).y)
+    }
+    panelRoot.snoozeMenuX = x
+    panelRoot.snoozeMenuY = Math.max(Style.space(8), Math.min(panelRoot.height - boxH - Style.space(8), y))
+    snoozeMenuOverlay.visible = true
+  }
+
+  function openMoreMenu(anchorItem, key, actions) {
+    panelRoot.dismissOverlay()
+    if (!anchorItem || !key || !actions || actions.length === 0) return
+    panelRoot.moreTargetKey = key
+    panelRoot.moreTargetActions = actions
+    var boxW = Style.space(170)
+    var boxH = Math.min(Style.space(220), actions.length * Style.space(30) + Style.space(16))
+    var pt = anchorItem.mapToItem(panelRoot, anchorItem.width - boxW, anchorItem.height + Style.space(4))
+    var x = Math.max(Style.space(8), Math.min(panelRoot.width - boxW - Style.space(8), pt.x))
+    var y = pt.y
+    if (y + boxH > panelRoot.height - Style.space(8)) {
+      y = anchorItem.mapToItem(panelRoot, 0, -boxH - Style.space(4)).y
+    }
+    panelRoot.moreMenuX = x
+    panelRoot.moreMenuY = Math.max(Style.space(8), Math.min(panelRoot.height - boxH - Style.space(8), y))
+    moreMenuOverlay.visible = true
+  }
+
+  function toggleShortcutsOverlay() {
+    var next = !shortcutsOverlay.visible
+    panelRoot.dismissOverlay()
+    shortcutsOverlay.visible = next
   }
 
   // ---------------------------------------------------------------------------
@@ -1007,14 +1255,17 @@ Item {
 
   function nextMatch() {
     if (notifListModel.count === 0) return
-    var next = (notifListView.currentIndex + 1) % notifListModel.count
+    var cur = notifListView.currentIndex < 0 ? -1 : notifListView.currentIndex
+    var next = (cur + 1) % notifListModel.count
     notifListView.currentIndex = next
     notifListView.positionViewAtIndex(next, ListView.Contain)
   }
 
   function prevMatch() {
     if (notifListModel.count === 0) return
-    var prev = (notifListView.currentIndex - 1 + notifListModel.count) % notifListModel.count
+    var prev = notifListView.currentIndex < 0
+      ? notifListModel.count - 1
+      : (notifListView.currentIndex - 1 + notifListModel.count) % notifListModel.count
     notifListView.currentIndex = prev
     notifListView.positionViewAtIndex(prev, ListView.Contain)
   }
@@ -1056,7 +1307,17 @@ Item {
   }
 
   function moveCursor(dx, dy) {
-    if (dy > 0) {
+    if (dx > 0) {
+      panelRoot.cycleFilter(1)
+      return
+    } else if (dx < 0) {
+      panelRoot.cycleFilter(-1)
+      return
+    }
+    if (notifListModel.count === 0) return
+    if (notifListView.currentIndex < 0) {
+      notifListView.currentIndex = 0
+    } else if (dy > 0) {
       notifListView.incrementCurrentIndex()
     } else if (dy < 0) {
       notifListView.decrementCurrentIndex()
@@ -1064,11 +1325,44 @@ Item {
     notifListView.positionViewAtIndex(notifListView.currentIndex, ListView.Contain)
   }
 
+  function selectedItemData() {
+    var idx = notifListView.currentIndex
+    if (idx < 0 || idx >= notifListModel.count) return null
+    var row = notifListModel.get(idx)
+    if (!row || !row.key) return null
+    return panelRoot.notifDataByKey[row.key] || null
+  }
+
   function activateSelected() {
     var cur = notifListView.itemAtIndex(notifListView.currentIndex)
     if (cur && typeof cur.runFirstButton === "function") {
       cur.runFirstButton()
+      return
     }
+    // Off-screen fallback so Enter works even on virtualized delegates
+    var data = panelRoot.selectedItemData()
+    if (!data || !data.key) return
+    if (data.isSnoozed) {
+      panelRoot.wakeItem(data.key)
+      return
+    }
+    var acts = Model.getCardActions(data)
+    if (acts && acts.direct && acts.direct.length > 0) {
+      var act = acts.direct[0]
+      if (act.kind === "code") {
+        Quickshell.execDetached(["python3", panelRoot.manageScript, "copy-code", "--", String(data.key)])
+        panelRoot.showInfoToast(strings.t("copiedText"))
+      } else if (act.kind === "url") {
+        var safeUrl = Model.sanitizeUrl(String(act.value))
+        if (safeUrl) Quickshell.execDetached(["omarchy-launch-browser", safeUrl])
+      } else if (act.kind === "app") {
+        panelRoot.triggerAction(data.key, "default_open_app")
+      } else {
+        panelRoot.triggerAction(data.key, String(act.id))
+      }
+      return
+    }
+    panelRoot.triggerAction(data.key, "default")
   }
 
   function deleteSelected() {
@@ -1129,28 +1423,53 @@ Item {
       if (panelRoot.undoVisible) panelRoot.performUndo()
     } else if (text === "m") {
       panelRoot.markAllRead()
+    } else if (text === "?") {
+      panelRoot.toggleShortcutsOverlay()
     } else if (text === "c") {
       var curCopy = notifListView.itemAtIndex(notifListView.currentIndex)
+      var didCopy = false
       if (curCopy && typeof curCopy.copyPrimaryText === "function") {
-        var copied = curCopy.copyPrimaryText()
-        if (copied && panelRoot.pendingDeletes.length === 0 && !panelRoot.undoVisible) {
-          panelRoot.undoMessage = strings.t("copiedText")
-          panelRoot.toastKind = "info"
-          panelRoot.undoVisible = true
-          undoTimer.restart()
+        didCopy = !!curCopy.copyPrimaryText()
+      } else {
+        var dataCopy = panelRoot.selectedItemData()
+        if (dataCopy) {
+          var codeVal = Model.extractVerificationCode(dataCopy.summary, dataCopy.body)
+          if (codeVal) {
+            Quickshell.execDetached(["python3", panelRoot.manageScript, "copy-code", "--", String(dataCopy.key)])
+            didCopy = true
+          } else {
+            var parts = []
+            if (dataCopy.summary) parts.push(String(dataCopy.summary))
+            if (dataCopy.body) parts.push(String(dataCopy.body))
+            var txt = parts.join("\n").trim()
+            if (txt) {
+              Quickshell.execDetached(["wl-copy", "--", txt])
+              didCopy = true
+            }
+          }
         }
       }
+      if (didCopy) panelRoot.showInfoToast(strings.t("copiedText"))
     } else if (text === "o") {
       var curOpen = notifListView.itemAtIndex(notifListView.currentIndex)
       if (curOpen && typeof curOpen.openPrimaryLink === "function") {
         curOpen.openPrimaryLink()
+      } else {
+        var dataOpen = panelRoot.selectedItemData()
+        if (dataOpen) {
+          var urlVal = Model.extractUrl(dataOpen.summary, dataOpen.body) || Model.sanitizeUrl(dataOpen.link)
+          if (urlVal) Quickshell.execDetached(["omarchy-launch-browser", urlVal])
+          else panelRoot.activateSelected()
+        }
       }
     } else if (text === "a") {
       var idxA = notifListView.currentIndex
       if (idxA >= 0 && idxA < notifListModel.count) {
         var itA = notifListModel.get(idxA)
-        var fullA = itA && itA.key ? panelRoot.notifDataByKey[itA.key] : null
-        if (fullA && fullA.app) panelRoot.toggleGroup(fullA.app)
+        if (itA && (itA.isGroupHeader || itA.isGroupChild)) {
+          var fullA = itA.key ? panelRoot.notifDataByKey[itA.key] : null
+          if (fullA && fullA.app) panelRoot.toggleGroup(fullA.app, fullA.sectionName)
+        }
       }
     } else if (text === " ") {
       if (panelRoot.hasMedia) panelRoot.toggleMediaPlayback()
@@ -1254,7 +1573,7 @@ Item {
             textFormat: Text.PlainText
             text: String(panelRoot.countMuted)
             font.family: Style.font.family
-            font.pixelSize: Style.space(9)
+            font.pixelSize: Math.max(10, Style.space(10))
             font.bold: true
             color: Commons.Color.background
           }
@@ -1265,7 +1584,12 @@ Item {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: panelRoot.openMutedApps()
+          onEntered: panelRoot.showTip(mutedAppsBtn, strings.t("mutedApps"))
+          onExited: panelRoot.hideTip(mutedAppsBtn)
+          onClicked: {
+            panelRoot.hideTip(mutedAppsBtn)
+            panelRoot.openMutedApps()
+          }
         }
       }
 
@@ -1273,7 +1597,7 @@ Item {
       Rectangle {
         id: focusBtn
         Layout.minimumWidth: implicitWidth
-        height: Style.space(32)
+        Layout.preferredHeight: Style.space(32)
         implicitWidth: focusRow.implicitWidth + Style.space(20)
         radius: Style.space(8)
 
@@ -1341,6 +1665,8 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
+              onEntered: panelRoot.showTip(focusBtn, panelRoot.dndActive ? strings.t("turnOffFocus") : strings.t("dnd"))
+              onExited: panelRoot.hideTip(focusBtn)
               onClicked: panelRoot.toggleFocus()
             }
           }
@@ -1349,7 +1675,9 @@ Item {
           Rectangle {
             width: 1
             height: Style.space(14)
-            color: panelRoot.dndActive ? Qt.rgba(0, 0, 0, 0.25) : Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.22)
+            color: panelRoot.dndActive
+              ? Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.35)
+              : Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.22)
             Layout.alignment: Qt.AlignVCenter
           }
 
@@ -1413,9 +1741,52 @@ Item {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: panelRoot.markAllRead()
-          onEntered: if (panelRoot.bar) panelRoot.bar.showTooltip(markReadBtn, strings.t("markAllRead"))
-          onExited: if (panelRoot.bar) panelRoot.bar.hideTooltip(markReadBtn)
+          onClicked: {
+            panelRoot.hideTip(markReadBtn)
+            panelRoot.markAllRead()
+          }
+          onEntered: panelRoot.showTip(markReadBtn, strings.t("markAllRead"))
+          onExited: panelRoot.hideTip(markReadBtn)
+        }
+      }
+
+      // Keyboard Shortcuts Help Button
+      Rectangle {
+        id: helpBtn
+        Layout.preferredWidth: Style.space(32)
+        Layout.preferredHeight: Style.space(32)
+        radius: Style.space(8)
+        scale: helpMouse.pressed ? 0.95 : (helpMouse.containsMouse ? 1.02 : 1.0)
+        Behavior on scale { NumberAnimation { duration: Style.duration(70); easing.type: Easing.OutQuad } }
+        color: shortcutsOverlay.visible
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+          : (helpMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.14) : Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.08))
+        border.color: (shortcutsOverlay.visible || helpMouse.containsMouse)
+          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.5)
+          : panelRoot.subtleBorder
+        border.width: 1
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "?"
+          font.family: Style.font.family
+          font.pixelSize: Math.max(12, Style.font.caption)
+          font.bold: true
+          color: (shortcutsOverlay.visible || helpMouse.containsMouse) ? Commons.Color.accent : panelRoot.dimColor
+        }
+
+        MouseArea {
+          id: helpMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onEntered: panelRoot.showTip(helpBtn, strings.t("shortcuts"))
+          onExited: panelRoot.hideTip(helpBtn)
+          onClicked: {
+            panelRoot.hideTip(helpBtn)
+            panelRoot.toggleShortcutsOverlay()
+          }
         }
       }
 
@@ -1423,8 +1794,8 @@ Item {
       Rectangle {
         id: clearBtn
         Layout.minimumWidth: implicitWidth
+        Layout.preferredHeight: Style.space(32)
         visible: panelRoot.clearableCount > 0
-        height: Style.space(32)
         implicitWidth: clearRow.implicitWidth + Style.space(16)
         radius: Style.space(8)
 
@@ -1474,7 +1845,12 @@ Item {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: panelRoot.clearVisibleNonPinned()
+          onEntered: panelRoot.showTip(clearBtn, panelRoot.activeFilter === "All" && panelRoot.searchQuery === "" && panelRoot.activeAppFilter === "" ? strings.t("clearAll") : strings.t("clearShown").arg(panelRoot.clearableCount))
+          onExited: panelRoot.hideTip(clearBtn)
+          onClicked: {
+            panelRoot.hideTip(clearBtn)
+            panelRoot.clearVisibleNonPinned()
+          }
         }
       }
     }
@@ -1526,16 +1902,18 @@ Item {
             border.color: panelRoot.subtleBorder
             border.width: 1
 
-            SizedImage {
+            Image {
+              id: mediaArtImg
               anchors.fill: parent
-              crop: true
-              url: panelRoot.activeMediaPlayer && panelRoot.activeMediaPlayer.trackArtUrl ? String(panelRoot.activeMediaPlayer.trackArtUrl) : ""
-              visible: url !== ""
+              source: panelRoot.activeMediaPlayer && panelRoot.activeMediaPlayer.trackArtUrl ? String(panelRoot.activeMediaPlayer.trackArtUrl) : ""
+              fillMode: Image.PreserveAspectCrop
+              asynchronous: true
+              visible: status === Image.Ready && source !== ""
             }
 
             Text {
               anchors.centerIn: parent
-              visible: !panelRoot.activeMediaPlayer || !panelRoot.activeMediaPlayer.trackArtUrl
+              visible: !mediaArtImg.visible
               textFormat: Text.PlainText
               text: "󰝚"
               font.family: Style.font.family
@@ -1567,9 +1945,11 @@ Item {
 
               // Player source / switcher badge
               Rectangle {
+                id: sourceBadge
                 visible: panelRoot.activeMediaPlayer !== null
+                Layout.maximumWidth: Style.space(120)
                 height: Style.space(18)
-                implicitWidth: sourceBadgeRow.implicitWidth + Style.space(10)
+                implicitWidth: Math.min(Style.space(120), sourceBadgeRow.implicitWidth + Style.space(10))
                 radius: height / 2
                 color: panelRoot.mediaPlayers.length > 1 && sourceSwitchMouse.containsMouse
                   ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
@@ -1578,14 +1958,17 @@ Item {
                 Row {
                   id: sourceBadgeRow
                   anchors.centerIn: parent
+                  width: Math.min(implicitWidth, sourceBadge.width - Style.space(8))
                   spacing: Style.space(4)
 
                   Text {
+                    width: panelRoot.mediaPlayers.length > 1 ? Math.min(implicitWidth, sourceBadge.width - Style.space(22)) : Math.min(implicitWidth, sourceBadge.width - Style.space(10))
                     textFormat: Text.PlainText
-                    text: panelRoot.activeMediaPlayer ? String(panelRoot.activeMediaPlayer.identity || panelRoot.activeMediaPlayer.desktopEntry || "Media") : ""
+                    text: panelRoot.activeMediaPlayer ? String(panelRoot.activeMediaPlayer.identity || panelRoot.activeMediaPlayer.desktopEntry || strings.t("media")) : ""
                     font.family: Style.font.family
-                    font.pixelSize: Style.space(9)
+                    font.pixelSize: Math.max(10, Style.space(10))
                     font.bold: true
+                    elide: Text.ElideRight
                     color: panelRoot.mediaPlayers.length > 1 ? Commons.Color.accent : panelRoot.dimColor
                   }
 
@@ -1594,7 +1977,7 @@ Item {
                     textFormat: Text.PlainText
                     text: "⇄"
                     font.family: Style.font.family
-                    font.pixelSize: Style.space(9)
+                    font.pixelSize: Math.max(10, Style.space(10))
                     color: Commons.Color.accent
                   }
                 }
@@ -1602,10 +1985,14 @@ Item {
                 MouseArea {
                   id: sourceSwitchMouse
                   anchors.fill: parent
-                  enabled: panelRoot.mediaPlayers.length > 1
-                  hoverEnabled: panelRoot.mediaPlayers.length > 1
-                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: panelRoot.cycleMediaPlayer()
+                  hoverEnabled: true
+                  cursorShape: panelRoot.mediaPlayers.length > 1 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onEntered: if (panelRoot.mediaPlayers.length > 1) panelRoot.showTip(sourceBadge, strings.t("switchPlayer"))
+                  onExited: panelRoot.hideTip(sourceBadge)
+                  onClicked: function(mouse) {
+                    mouse.accepted = true
+                    if (panelRoot.mediaPlayers.length > 1) panelRoot.cycleMediaPlayer()
+                  }
                 }
               }
             }
@@ -1629,6 +2016,7 @@ Item {
 
               // Previous
               Rectangle {
+                id: prevTrackBtn
                 width: Style.space(26)
                 height: Style.space(24)
                 radius: Style.space(5)
@@ -1649,14 +2037,19 @@ Item {
                   id: prevMouse
                   anchors.fill: parent
                   hoverEnabled: true
-                  enabled: parent.canAct
-                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: if (panelRoot.activeMediaPlayer) panelRoot.activeMediaPlayer.previous()
+                  cursorShape: parent.canAct ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onEntered: if (parent.canAct) panelRoot.showTip(prevTrackBtn, strings.t("previousTrack"))
+                  onExited: panelRoot.hideTip(prevTrackBtn)
+                  onClicked: function(mouse) {
+                    mouse.accepted = true
+                    if (parent.canAct && panelRoot.activeMediaPlayer) panelRoot.activeMediaPlayer.previous()
+                  }
                 }
               }
 
               // Play / Pause
               Rectangle {
+                id: playPauseBtn
                 width: Style.space(30)
                 height: Style.space(24)
                 radius: Style.space(5)
@@ -1679,14 +2072,19 @@ Item {
                   id: playMouse
                   anchors.fill: parent
                   hoverEnabled: true
-                  enabled: parent.canAct
-                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: panelRoot.toggleMediaPlayback()
+                  cursorShape: parent.canAct ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onEntered: if (parent.canAct) panelRoot.showTip(playPauseBtn, panelRoot.activeMediaPlayer && panelRoot.activeMediaPlayer.isPlaying ? strings.t("pause") : strings.t("play"))
+                  onExited: panelRoot.hideTip(playPauseBtn)
+                  onClicked: function(mouse) {
+                    mouse.accepted = true
+                    if (parent.canAct) panelRoot.toggleMediaPlayback()
+                  }
                 }
               }
 
               // Next
               Rectangle {
+                id: nextTrackBtn
                 width: Style.space(26)
                 height: Style.space(24)
                 radius: Style.space(5)
@@ -1707,9 +2105,13 @@ Item {
                   id: nextMouse
                   anchors.fill: parent
                   hoverEnabled: true
-                  enabled: parent.canAct
-                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: if (panelRoot.activeMediaPlayer) panelRoot.activeMediaPlayer.next()
+                  cursorShape: parent.canAct ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onEntered: if (parent.canAct) panelRoot.showTip(nextTrackBtn, strings.t("nextTrack"))
+                  onExited: panelRoot.hideTip(nextTrackBtn)
+                  onClicked: function(mouse) {
+                    mouse.accepted = true
+                    if (parent.canAct && panelRoot.activeMediaPlayer) panelRoot.activeMediaPlayer.next()
+                  }
                 }
               }
 
@@ -1717,6 +2119,7 @@ Item {
 
               // Volume / Mute toggle on Music Card
               Rectangle {
+                id: muteMediaBtn
                 visible: panelRoot.audioSink !== null
                 width: Style.space(26)
                 height: Style.space(24)
@@ -1737,7 +2140,12 @@ Item {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: panelRoot.toggleAudioMute()
+                  onEntered: panelRoot.showTip(muteMediaBtn, panelRoot.audioMuted ? strings.t("unmuteAudio") : strings.t("mute"))
+                  onExited: panelRoot.hideTip(muteMediaBtn)
+                  onClicked: function(mouse) {
+                    mouse.accepted = true
+                    panelRoot.toggleAudioMute()
+                  }
                 }
               }
 
@@ -1781,10 +2189,10 @@ Item {
             anchors.fill: parent
             anchors.topMargin: -Style.space(4)
             anchors.bottomMargin: -Style.space(4)
-            enabled: !!panelRoot.activeMediaPlayer && !!panelRoot.activeMediaPlayer.canSeek && Number(panelRoot.activeMediaPlayer.length || 0) > 0
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            readonly property bool canSeekNow: !!panelRoot.activeMediaPlayer && !!panelRoot.activeMediaPlayer.canSeek && Number(panelRoot.activeMediaPlayer.length || 0) > 0
+            cursorShape: canSeekNow ? Qt.PointingHandCursor : Qt.ArrowCursor
             onPositionChanged: function(mouse) {
-              if (!pressed || !panelRoot.activeMediaPlayer) return
+              if (!pressed || !canSeekNow || !panelRoot.activeMediaPlayer) return
               var len = Number(panelRoot.activeMediaPlayer.length || 0)
               if (len <= 0 || width <= 0) return
               var t = Math.max(0, Math.min(1, mouse.x / width)) * len
@@ -1792,7 +2200,8 @@ Item {
               panelRoot.mediaPosition = t
             }
             onClicked: function(mouse) {
-              if (!panelRoot.activeMediaPlayer || !panelRoot.activeMediaPlayer.canSeek) return
+              mouse.accepted = true
+              if (!canSeekNow || !panelRoot.activeMediaPlayer) return
               var len = Number(panelRoot.activeMediaPlayer.length || 0)
               if (len <= 0 || width <= 0) return
               var ratio = Math.max(0, Math.min(1, mouse.x / width))
@@ -1892,7 +2301,7 @@ Item {
           width: Style.space(18)
           height: Style.space(18)
           radius: width / 2
-          color: clearSearchMouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.15) : "transparent"
+          color: clearSearchMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.15) : "transparent"
 
           Text {
             anchors.centerIn: parent
@@ -1917,138 +2326,194 @@ Item {
     }
 
     // ==================== SECTION 3: FILTER CHIPS ====================
-    Flickable {
-      id: chipFlick
+    Item {
       Layout.fillWidth: true
-      Layout.preferredWidth: 0
-      implicitWidth: 0
       height: Style.space(28)
-      contentWidth: chipRow.implicitWidth
-      contentHeight: height
-      boundsBehavior: Flickable.StopAtBounds
-      clip: true
-      flickableDirection: Flickable.HorizontalFlick
 
-      WheelHandler {
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function(event) {
-          var d = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
-          chipFlick.contentX = Math.max(0, Math.min(Math.max(0, chipFlick.contentWidth - chipFlick.width), chipFlick.contentX - d))
-        }
-      }
+      Flickable {
+        id: chipFlick
+        anchors.fill: parent
+        contentWidth: chipRow.implicitWidth
+        contentHeight: height
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        flickableDirection: Flickable.HorizontalFlick
 
-      Row {
-        id: chipRow
-        spacing: Style.space(8)
-
-        // Active App Filter Chip (when filtering by clicking an app name)
-        Rectangle {
-          visible: panelRoot.activeAppFilter !== ""
-          height: Style.space(26)
-          implicitWidth: appFilterRow.implicitWidth + Style.space(14)
-          radius: height / 2
-          color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
-          border.color: Commons.Color.accent
-          border.width: 1
-
-          Row {
-            id: appFilterRow
-            anchors.centerIn: parent
-            spacing: Style.space(5)
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: panelRoot.activeAppFilter
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: true
-              color: Commons.Color.accent
-            }
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: "\uf00d"
-              font.family: Style.font.family
-              font.pixelSize: Style.space(9)
-              color: Commons.Color.accent
-            }
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: panelRoot.activeAppFilter = ""
+        WheelHandler {
+          acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+          onWheel: function(event) {
+            var d = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
+            chipFlick.contentX = Math.max(0, Math.min(Math.max(0, chipFlick.contentWidth - chipFlick.width), chipFlick.contentX - d))
           }
         }
 
-        Repeater {
-          model: [
-            { id: "All", name: strings.t("filterAll"), count: panelRoot.countAll },
-            { id: "Unread", name: strings.t("filterUnread"), count: panelRoot.countUnread },
-            { id: "Urgent", name: strings.t("filterUrgent"), count: panelRoot.countUrgent },
-            { id: "Messages", name: strings.t("filterMessages"), count: panelRoot.countMessages },
-            { id: "Pinned", name: strings.t("filterPinned"), count: panelRoot.countPinned },
-            { id: "Snoozed", name: strings.t("filterSnoozed"), count: panelRoot.countSnoozed }
-          ]
+        function ensureChipVisible(chipId) {
+          for (var i = 0; i < chipRepeater.count; i++) {
+            var item = chipRepeater.itemAt(i)
+            if (item && item.chipId === chipId) {
+              var left = item.x - Style.space(8)
+              var right = item.x + item.width + Style.space(16)
+              if (left < chipFlick.contentX) chipFlick.contentX = Math.max(0, left)
+              else if (right > chipFlick.contentX + chipFlick.width) {
+                chipFlick.contentX = Math.min(Math.max(0, chipFlick.contentWidth - chipFlick.width), right - chipFlick.width)
+              }
+              return
+            }
+          }
+        }
 
+        Connections {
+          target: panelRoot
+          function onActiveFilterChanged() {
+            Qt.callLater(function() { chipFlick.ensureChipVisible(panelRoot.activeFilter) })
+          }
+        }
+
+        Row {
+          id: chipRow
+          spacing: Style.space(8)
+
+          // Active App Filter Chip (when filtering by clicking an app name)
           Rectangle {
+            visible: panelRoot.activeAppFilter !== ""
             height: Style.space(26)
-            implicitWidth: chipInnerRow.implicitWidth + Style.space(16)
+            implicitWidth: Math.min(Style.space(160), appFilterRow.implicitWidth + Style.space(14))
             radius: height / 2
-            color: panelRoot.activeFilter === modelData.id
-              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
-              : (chipMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.1) : panelRoot.subtleBg)
-            border.color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.subtleBorder
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+            border.color: Commons.Color.accent
             border.width: 1
 
             Row {
-              id: chipInnerRow
+              id: appFilterRow
               anchors.centerIn: parent
               spacing: Style.space(5)
 
               Text {
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Style.space(128))
                 textFormat: Text.PlainText
-                text: modelData.name
+                text: panelRoot.activeAppFilter
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true
-                color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.foreground
+                elide: Text.ElideRight
+                color: Commons.Color.accent
               }
 
-              Rectangle {
+              Text {
                 anchors.verticalCenter: parent.verticalCenter
-                width: countTxt.implicitWidth + Style.space(6)
-                height: Style.space(15)
-                radius: height / 2
-                color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
-
-                Text {
-                  id: countTxt
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: String(modelData.count)
-                  font.family: Style.font.family
-                  font.pixelSize: Style.space(9)
-                  font.bold: true
-                  color: panelRoot.activeFilter === modelData.id ? Commons.Color.background : panelRoot.foreground
-                }
+                textFormat: Text.PlainText
+                text: "\uf00d"
+                font.family: Style.font.family
+                font.pixelSize: Math.max(10, Style.space(10))
+                color: Commons.Color.accent
               }
             }
 
             MouseArea {
-              id: chipMouse
               anchors.fill: parent
-              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                panelRoot.activeFilter = modelData.id
-                panelRoot.forceActiveFocus()
+              onClicked: panelRoot.activeAppFilter = ""
+            }
+          }
+
+          Repeater {
+            id: chipRepeater
+            model: [
+              { id: "All", name: strings.t("filterAll"), count: panelRoot.countAll },
+              { id: "Unread", name: strings.t("filterUnread"), count: panelRoot.countUnread },
+              { id: "Urgent", name: strings.t("filterUrgent"), count: panelRoot.countUrgent },
+              { id: "Messages", name: strings.t("filterMessages"), count: panelRoot.countMessages },
+              { id: "Pinned", name: strings.t("filterPinned"), count: panelRoot.countPinned },
+              { id: "Snoozed", name: strings.t("filterSnoozed"), count: panelRoot.countSnoozed }
+            ]
+
+            Rectangle {
+              required property var modelData
+              readonly property string chipId: modelData.id
+              height: Style.space(26)
+              implicitWidth: chipInnerRow.implicitWidth + Style.space(16)
+              radius: height / 2
+              color: panelRoot.activeFilter === modelData.id
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
+                : (chipMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.1) : panelRoot.subtleBg)
+              border.color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.subtleBorder
+              border.width: 1
+
+              Row {
+                id: chipInnerRow
+                anchors.centerIn: parent
+                spacing: Style.space(5)
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: modelData.name
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : panelRoot.foreground
+                }
+
+                Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.max(Style.space(16), countTxt.implicitWidth + Style.space(7))
+                  height: Style.space(16)
+                  radius: height / 2
+                  color: panelRoot.activeFilter === modelData.id ? Commons.Color.accent : Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.12)
+
+                  Text {
+                    id: countTxt
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: String(modelData.count)
+                    font.family: Style.font.family
+                    font.pixelSize: Math.max(10, Style.space(10))
+                    font.bold: true
+                    color: panelRoot.activeFilter === modelData.id ? Commons.Color.background : panelRoot.foreground
+                  }
+                }
+              }
+
+              MouseArea {
+                id: chipMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  panelRoot.activeFilter = modelData.id
+                  panelRoot.forceActiveFocus()
+                }
               }
             }
           }
+        }
+      }
+
+      // Subtle left/right overflow fade indicators
+      Rectangle {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: Style.space(22)
+        visible: chipFlick.contentX > 1
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: Commons.Color.popups.background }
+          GradientStop { position: 1.0; color: "transparent" }
+        }
+      }
+
+      Rectangle {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: Style.space(26)
+        visible: chipFlick.contentWidth > chipFlick.width + 1 && chipFlick.contentX < (chipFlick.contentWidth - chipFlick.width - 1)
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: "transparent" }
+          GradientStop { position: 1.0; color: Commons.Color.popups.background }
         }
       }
     }
@@ -2059,29 +2524,106 @@ Item {
       Layout.fillHeight: true
       Layout.maximumWidth: panelRoot.width
 
-      // Empty State
+      // Context-Aware Empty State
       Column {
         anchors.centerIn: parent
+        width: Math.min(parent.width - Style.space(32), Style.space(300))
         visible: notifListModel.count === 0
-        spacing: Style.space(6)
+        spacing: Style.space(8)
+
+        readonly property bool isSearching: panelRoot.searchQuery.trim().length > 0
+        readonly property bool isAppFiltering: panelRoot.activeAppFilter !== ""
+        readonly property bool isTabFiltering: panelRoot.activeFilter !== "All"
+        readonly property string filterDisplayName: {
+          if (panelRoot.activeFilter === "Unread") return strings.t("filterUnread").toLowerCase()
+          if (panelRoot.activeFilter === "Urgent") return strings.t("filterUrgent").toLowerCase()
+          if (panelRoot.activeFilter === "Messages") return strings.t("filterMessages").toLowerCase()
+          if (panelRoot.activeFilter === "Pinned") return strings.t("filterPinned").toLowerCase()
+          if (panelRoot.activeFilter === "Snoozed") return strings.t("filterSnoozed").toLowerCase()
+          return panelRoot.activeFilter.toLowerCase()
+        }
 
         Text {
           anchors.horizontalCenter: parent.horizontalCenter
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
-          text: strings.t("noNotifications")
+          text: parent.isSearching
+            ? strings.t("noSearchMatches")
+            : (parent.isAppFiltering
+               ? strings.t("noAppNotifications").arg(panelRoot.activeAppFilter)
+               : (parent.isTabFiltering
+                  ? strings.t("noFilteredNotifications").arg(parent.filterDisplayName)
+                  : strings.t("noNotifications")))
           font.family: Style.font.family
           font.pixelSize: Math.max(14, Style.font.body)
           font.bold: true
+          wrapMode: Text.Wrap
           color: panelRoot.foreground
         }
 
         Text {
           anchors.horizontalCenter: parent.horizontalCenter
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
-          text: strings.t("allCaughtUpDesc")
+          text: parent.isSearching
+            ? strings.t("noSearchMatchesDesc").arg(panelRoot.searchQuery.trim())
+            : ((parent.isAppFiltering || parent.isTabFiltering)
+               ? strings.t("noFilteredNotificationsDesc")
+               : (panelRoot.countMuted > 0
+                  ? strings.tn("mutedHiddenHint", panelRoot.countMuted).arg(panelRoot.countMuted)
+                  : strings.t("allCaughtUpDesc")))
           font.family: Style.font.family
           font.pixelSize: Math.max(12, Style.font.caption)
+          wrapMode: Text.Wrap
           color: panelRoot.dimColor
+        }
+
+        Rectangle {
+          anchors.horizontalCenter: parent.horizontalCenter
+          visible: parent.isSearching || parent.isAppFiltering || parent.isTabFiltering || panelRoot.countMuted > 0
+          height: Style.space(28)
+          implicitWidth: emptyActionTxt.implicitWidth + Style.space(20)
+          radius: Style.space(6)
+          color: emptyActionMouse.containsMouse
+            ? Commons.Color.accent
+            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+          border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
+          border.width: 1
+
+          Text {
+            id: emptyActionTxt
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: parent.parent.isSearching
+              ? strings.t("clearSearch")
+              : ((parent.parent.isAppFiltering || parent.parent.isTabFiltering)
+                 ? strings.t("showAll")
+                 : strings.t("viewMutedApps"))
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            color: emptyActionMouse.containsMouse ? Commons.Color.background : Commons.Color.accent
+          }
+
+          MouseArea {
+            id: emptyActionMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (parent.parent.isSearching) {
+                panelRoot.clearSearch()
+              } else if (parent.parent.isAppFiltering || parent.parent.isTabFiltering) {
+                panelRoot.activeAppFilter = ""
+                panelRoot.activeFilter = "All"
+                panelRoot.forceActiveFocus()
+              } else if (panelRoot.countMuted > 0) {
+                panelRoot.openMutedApps()
+              }
+            }
+          }
         }
       }
 
@@ -2097,14 +2639,17 @@ Item {
         clip: true
         spacing: Style.space(10)
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar {
+          id: notifScrollBar
+          policy: ScrollBar.AsNeeded
+        }
 
         onMovementEnded: readTimer.restart()
         onContentYChanged: readTimer.restart()
 
         section.property: "sectionName"
         section.delegate: Item {
-          width: notifListView.width
+          width: notifListView.width - (notifScrollBar.visible ? notifScrollBar.width + Style.space(4) : 0)
           height: Style.space(26)
 
           Text {
@@ -2125,7 +2670,8 @@ Item {
         delegate: NotificationCard {
           id: cardDelegate
 
-          width: notifListView.width
+          width: notifListView.width - (notifScrollBar.visible ? notifScrollBar.width + Style.space(4) : 0)
+          manageScript: panelRoot.manageScript
           notificationData: panelRoot.notifDataByKey[model.key] || ({})
           isRead: model.isRead
           isPinned: model.isPinned
@@ -2133,6 +2679,7 @@ Item {
           isGroupHeader: model.isGroupHeader
           isGroupChild: model.isGroupChild
           groupExtraCount: model.groupExtraCount
+          groupDismissableCount: model.groupDismissableCount
           groupExpanded: model.groupExpanded
           nowSec: panelRoot.currentEpochSec
           onSelectRequested: {
@@ -2143,14 +2690,18 @@ Item {
           onDismissed: function(k) { panelRoot.dismissItem(k) }
           onDismissGroupRequested: function(app, sec) { panelRoot.dismissGroup(app, sec) }
           onActionTriggered: function(k, actId) { panelRoot.triggerAction(k, actId) }
-          onSnoozeRequested: function(k, sec) { panelRoot.snoozeItem(k, sec) }
+          onSnoozeMenuRequested: function(anchor, k, snoozed, lx, ly) { panelRoot.openSnoozeMenu(anchor, k, snoozed, lx, ly) }
+          onMoreMenuRequested: function(anchor, k, acts) { panelRoot.openMoreMenu(anchor, k, acts) }
           onWakeRequested: function(k) { panelRoot.wakeItem(k) }
           onPinToggled: function(k) { panelRoot.togglePin(k) }
           onMuteAppRequested: function(app) { panelRoot.muteApp(app) }
-          onGroupToggleRequested: function(app) { panelRoot.toggleGroup(app) }
+          onGroupToggleRequested: function(app, sec) { panelRoot.toggleGroup(app, sec) }
           onAppFilterRequested: function(app) {
             panelRoot.activeAppFilter = (panelRoot.activeAppFilter === app) ? "" : app
           }
+          onCopiedToastRequested: function(msg) { panelRoot.showInfoToast(msg) }
+          onTooltipRequested: function(item, text) { panelRoot.showTip(item, text) }
+          onTooltipHidden: function(item) { panelRoot.hideTip(item) }
         }
       }
     }
@@ -2162,24 +2713,29 @@ Item {
 
       Repeater {
         model: [
-          { icon: "󰖔", label: strings.t("nightLight"), action: "toggle-nightlight" },
-          { icon: "󰅶", label: strings.t("keepAwake"), action: "toggle-idle" },
-          { icon: "󰄀", label: strings.t("snip"), action: "snip" },
-          { icon: "󰅌", label: strings.t("clipboard"), action: "clipboard" }
+          { icon: "󰖔", label: strings.t("nightLight"), action: "toggle-nightlight", active: panelRoot.nightLightActive },
+          { icon: "󰅶", label: strings.t("keepAwake"), action: "toggle-idle", active: panelRoot.keepAwakeActive },
+          { icon: "󰄀", label: strings.t("snip"), action: "snip", active: false },
+          { icon: "󰅌", label: strings.t("clipboard"), action: "clipboard", active: false }
         ]
 
         Rectangle {
           id: qtBtn
           required property var modelData
+          readonly property bool isOn: !!modelData.active
           Layout.fillWidth: true
           height: Style.space(30)
           radius: Style.space(7)
           scale: qtMouse.pressed ? 0.96 : 1.0
           Behavior on scale { NumberAnimation { duration: Style.duration(70); easing.type: Easing.OutQuad } }
           color: qtMouse.pressed
-            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
-            : (qtMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.12) : panelRoot.subtleBg)
-          border.color: qtMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45) : panelRoot.subtleBorder
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.28)
+            : (isOn
+               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+               : (qtMouse.containsMouse ? Qt.rgba(panelRoot.foreground.r, panelRoot.foreground.g, panelRoot.foreground.b, 0.12) : panelRoot.subtleBg))
+          border.color: (isOn || qtMouse.containsMouse)
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, isOn ? 0.7 : 0.45)
+            : panelRoot.subtleBorder
           border.width: 1
 
           Row {
@@ -2192,7 +2748,7 @@ Item {
               text: qtBtn.modelData.icon
               font.family: Style.font.family
               font.pixelSize: Style.space(12)
-              color: qtMouse.containsMouse ? Commons.Color.accent : panelRoot.dimColor
+              color: (qtBtn.isOn || qtMouse.containsMouse) ? Commons.Color.accent : panelRoot.dimColor
             }
 
             Text {
@@ -2200,9 +2756,9 @@ Item {
               textFormat: Text.PlainText
               text: qtBtn.modelData.label
               font.family: Style.font.family
-              font.pixelSize: Style.space(10)
+              font.pixelSize: Math.max(10, Style.space(10))
               font.bold: true
-              color: qtMouse.containsMouse ? panelRoot.foreground : panelRoot.dimColor
+              color: (qtBtn.isOn || qtMouse.containsMouse) ? panelRoot.foreground : panelRoot.dimColor
             }
           }
 
@@ -2211,13 +2767,49 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: panelRoot.runQuickManage(qtBtn.modelData.action)
+            onEntered: panelRoot.showTip(qtBtn, qtBtn.modelData.label)
+            onExited: panelRoot.hideTip(qtBtn)
+            onClicked: {
+              panelRoot.hideTip(qtBtn)
+              panelRoot.runQuickManage(qtBtn.modelData.action)
+            }
           }
         }
       }
     }
 
-    // ==================== SECTION 5: UNDO TOAST ====================
+    // ==================== SECTION 5: INFO TOAST (e.g. Copied / Focus Error) ====================
+    Rectangle {
+      id: infoToast
+      Layout.fillWidth: true
+      height: Style.space(32)
+      opacity: panelRoot.infoToastVisible ? 1 : 0
+      visible: opacity > 0
+      radius: Style.space(8)
+      color: Commons.Color.popups.background
+      border.color: panelRoot.subtleBorder
+      border.width: 1
+
+      Behavior on opacity {
+        NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+      }
+
+      Text {
+        anchors.fill: parent
+        anchors.leftMargin: Style.space(12)
+        anchors.rightMargin: Style.space(12)
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.PlainText
+        text: panelRoot.infoToastMessage
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        elide: Text.ElideRight
+        color: panelRoot.foreground
+      }
+    }
+
+    // ==================== SECTION 6: UNDO TOAST ====================
     Rectangle {
       id: undoToast
       Layout.fillWidth: true
@@ -2225,6 +2817,7 @@ Item {
       opacity: panelRoot.undoVisible ? 1 : 0
       visible: opacity > 0
       radius: Style.space(8)
+      clip: true
       color: Commons.Color.popups.background
       border.color: Commons.Color.accent
       border.width: 1
@@ -2237,20 +2830,22 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: Style.space(12)
         anchors.rightMargin: Style.space(12)
+        spacing: Style.space(8)
 
         Text {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
           textFormat: Text.PlainText
           text: panelRoot.undoMessage
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           font.bold: true
+          elide: Text.ElideRight
           color: panelRoot.foreground
         }
 
-        Item { Layout.fillWidth: true }
-
         Rectangle {
-          visible: panelRoot.toastKind !== "info" && panelRoot.toastKind !== ""
+          visible: panelRoot.toastKind !== ""
           height: Style.space(24)
           implicitWidth: undoLabel.implicitWidth + Style.space(16)
           radius: Style.space(4)
@@ -2275,6 +2870,15 @@ Item {
             onClicked: panelRoot.performUndo()
           }
         }
+      }
+
+      // Remaining undo countdown bar
+      Rectangle {
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        height: 2
+        width: parent.width * Math.max(0, Math.min(1, panelRoot.undoProgress))
+        color: Commons.Color.accent
       }
     }
   }
@@ -2315,14 +2919,18 @@ Item {
         Rectangle {
           visible: panelRoot.dndActive
           width: parent.width
-          height: Style.space(42)
+          implicitHeight: focusStatusRow.implicitHeight + Style.space(14)
+          height: implicitHeight
           radius: Style.space(6)
           color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.15)
           border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.35)
           border.width: 1
 
           RowLayout {
-            anchors.fill: parent
+            id: focusStatusRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: Style.space(8)
             anchors.rightMargin: Style.space(8)
             spacing: Style.space(8)
@@ -2337,24 +2945,28 @@ Item {
 
             Column {
               Layout.fillWidth: true
+              Layout.minimumWidth: 0
               spacing: 1
 
               Text {
+                width: parent.width
                 textFormat: Text.PlainText
                 text: panelRoot.userState.focusUntil > 0 ? strings.t("focusActive") : strings.t("focusIndefinite")
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true
+                elide: Text.ElideRight
                 color: panelRoot.foreground
               }
 
               Text {
+                width: parent.width
                 textFormat: Text.PlainText
                 text: panelRoot.userState.focusUntil > 0
                   ? (panelRoot.formatRemainingDetailed(panelRoot.userState.focusUntil) + " • " + strings.t("untilClock").arg(panelRoot.formatExpiryClock(panelRoot.userState.focusUntil)))
                   : strings.t("focusMutedUntilOff")
                 font.family: Style.font.family
-                font.pixelSize: Style.font.caption - 2
+                font.pixelSize: Math.max(10, Style.font.caption - 1)
                 color: Commons.Color.urgent
                 elide: Text.ElideRight
               }
@@ -2557,7 +3169,7 @@ Item {
                   textFormat: Text.PlainText
                   text: strings.t("unmute")
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption - 1
+                  font.pixelSize: Math.max(10, Style.font.caption)
                   font.bold: true
                   color: unmuteMouse.containsMouse ? Commons.Color.background : Commons.Color.accent
                 }
@@ -2573,6 +3185,331 @@ Item {
                   }
                 }
               }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ===========================================================================
+  // ROOT-LEVEL OVERLAY 3: SNOOZE / WAKE MENU
+  // ===========================================================================
+  Item {
+    id: snoozeMenuOverlay
+    anchors.fill: parent
+    z: 2100
+    visible: false
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.AllButtons
+      onClicked: snoozeMenuOverlay.visible = false
+    }
+
+    Rectangle {
+      x: panelRoot.snoozeMenuX
+      y: panelRoot.snoozeMenuY
+      width: Style.space(140)
+      height: snoozeOverlayCol.implicitHeight + Style.space(12)
+      radius: Math.max(8, Style.cornerRadius)
+      color: Commons.Color.popups.background
+      border.color: Commons.Color.popups.border
+      border.width: 1
+
+      Column {
+        id: snoozeOverlayCol
+        anchors.fill: parent
+        anchors.margins: Style.space(6)
+        spacing: Style.space(4)
+
+        Rectangle {
+          visible: panelRoot.snoozeTargetIsSnoozed
+          width: parent.width
+          height: Style.space(26)
+          radius: Style.space(4)
+          color: wakeOverlayMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
+
+          Text {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(8)
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: strings.t("wakeNow")
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            elide: Text.ElideRight
+            color: wakeOverlayMouse.containsMouse ? Commons.Color.accent : panelRoot.foreground
+          }
+
+          MouseArea {
+            id: wakeOverlayMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              snoozeMenuOverlay.visible = false
+              panelRoot.wakeItem(panelRoot.snoozeTargetKey)
+            }
+          }
+        }
+
+        Repeater {
+          model: panelRoot.snoozeTargetIsSnoozed ? [] : [
+            { label: strings.t("tenMins"), sec: 600 },
+            { label: strings.t("oneHour"), sec: 3600 },
+            { label: strings.t("tomorrow"), sec: -1 }
+          ]
+
+          Rectangle {
+            required property var modelData
+            width: parent.width
+            height: Style.space(26)
+            radius: Style.space(4)
+            color: snoozeOptMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
+
+            Text {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: modelData.label
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              elide: Text.ElideRight
+              color: snoozeOptMouse.containsMouse ? Commons.Color.accent : panelRoot.foreground
+            }
+
+            MouseArea {
+              id: snoozeOptMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                snoozeMenuOverlay.visible = false
+                var sec = modelData.sec > 0 ? modelData.sec
+                  : Math.max(60, Model.getTomorrowSec() - Math.floor(Date.now() / 1000))
+                panelRoot.snoozeItem(panelRoot.snoozeTargetKey, sec)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ===========================================================================
+  // ROOT-LEVEL OVERLAY 4: MORE ACTIONS MENU
+  // ===========================================================================
+  Item {
+    id: moreMenuOverlay
+    anchors.fill: parent
+    z: 2100
+    visible: false
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.AllButtons
+      onClicked: moreMenuOverlay.visible = false
+    }
+
+    Rectangle {
+      x: panelRoot.moreMenuX
+      y: panelRoot.moreMenuY
+      width: Style.space(170)
+      height: Math.min(Style.space(220), moreOverlayCol.implicitHeight + Style.space(12))
+      radius: Math.max(8, Style.cornerRadius)
+      color: Commons.Color.popups.background
+      border.color: Commons.Color.popups.border
+      border.width: 1
+      clip: true
+
+      Flickable {
+        anchors.fill: parent
+        anchors.margins: Style.space(6)
+        contentHeight: moreOverlayCol.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+
+        Column {
+          id: moreOverlayCol
+          width: parent.width
+          spacing: Style.space(4)
+
+          Repeater {
+            model: panelRoot.moreTargetActions || []
+
+            Rectangle {
+              required property var modelData
+              width: parent.width
+              height: Style.space(26)
+              radius: Style.space(4)
+              color: extraOptMouse.containsMouse ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
+
+              Text {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(8)
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: String(modelData.label || "")
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                elide: Text.ElideRight
+                color: extraOptMouse.containsMouse ? Commons.Color.accent : panelRoot.foreground
+              }
+
+              MouseArea {
+                id: extraOptMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  moreMenuOverlay.visible = false
+                  if (modelData.kind === "code") {
+                    Quickshell.execDetached(["python3", panelRoot.manageScript, "copy-code", "--", panelRoot.moreTargetKey])
+                    panelRoot.showInfoToast(strings.t("copiedText"))
+                  } else if (modelData.kind === "url") {
+                    var safeUrl = Model.sanitizeUrl(String(modelData.value))
+                    if (safeUrl) Quickshell.execDetached(["omarchy-launch-browser", safeUrl])
+                  } else if (modelData.kind === "app") {
+                    panelRoot.triggerAction(panelRoot.moreTargetKey, "default_open_app")
+                  } else {
+                    panelRoot.triggerAction(panelRoot.moreTargetKey, String(modelData.id))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ===========================================================================
+  // ROOT-LEVEL OVERLAY 5: KEYBOARD SHORTCUTS LEGEND
+  // ===========================================================================
+  Item {
+    id: shortcutsOverlay
+    anchors.fill: parent
+    z: 2200
+    visible: false
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.AllButtons
+      onClicked: shortcutsOverlay.visible = false
+    }
+
+    Rectangle {
+      anchors.centerIn: parent
+      width: Math.min(parent.width - Style.space(24), Style.space(320))
+      height: Math.min(parent.height - Style.space(24), shortcutsCol.implicitHeight + Style.space(20))
+      radius: Math.max(10, Style.cornerRadius)
+      color: Commons.Color.popups.background
+      border.color: Commons.Color.popups.border
+      border.width: 1
+      clip: true
+
+      MouseArea {
+        anchors.fill: parent
+        onClicked: {}
+      }
+
+      Column {
+        id: shortcutsCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Style.space(12)
+        spacing: Style.space(5)
+
+        RowLayout {
+          width: parent.width
+          Text {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: strings.t("shortcuts")
+            font.family: Style.font.family
+            font.pixelSize: Math.max(13, Style.font.body)
+            font.bold: true
+            color: panelRoot.foreground
+          }
+          Text {
+            textFormat: Text.PlainText
+            text: "✕"
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            color: panelRoot.dimColor
+            MouseArea {
+              anchors.fill: parent
+              anchors.margins: -Style.space(4)
+              cursorShape: Qt.PointingHandCursor
+              onClicked: shortcutsOverlay.visible = false
+            }
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: panelRoot.subtleBorder
+        }
+
+        Repeater {
+          model: [
+            { k: "↑/↓  j/k", d: strings.t("shortcutNav") },
+            { k: "←/→  [ / ]", d: strings.t("shortcutFilter") },
+            { k: "/", d: strings.t("shortcutSearch") },
+            { k: "Enter", d: strings.t("shortcutActivate") },
+            { k: "d", d: strings.t("shortcutDismiss") },
+            { k: "p", d: strings.t("shortcutPin") },
+            { k: "s", d: strings.t("shortcutSnooze") },
+            { k: "c", d: strings.t("shortcutCopy") },
+            { k: "o", d: strings.t("shortcutOpen") },
+            { k: "a", d: strings.t("shortcutGroup") },
+            { k: "m", d: strings.t("shortcutReadAll") },
+            { k: "u", d: strings.t("shortcutUndo") },
+            { k: "Space", d: strings.t("shortcutMedia") },
+            { k: "Esc / q", d: strings.t("shortcutClose") }
+          ]
+
+          RowLayout {
+            required property var modelData
+            width: parent.width
+            spacing: Style.space(8)
+
+            Rectangle {
+              Layout.preferredWidth: Style.space(76)
+              height: Style.space(20)
+              radius: Style.space(4)
+              color: panelRoot.subtleBg
+              border.color: panelRoot.subtleBorder
+              border.width: 1
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: modelData.k
+                font.family: Style.font.family
+                font.pixelSize: Math.max(10, Style.space(10))
+                font.bold: true
+                color: Commons.Color.accent
+              }
+            }
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: modelData.d
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              color: panelRoot.dimColor
             }
           }
         }

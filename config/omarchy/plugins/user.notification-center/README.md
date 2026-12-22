@@ -51,7 +51,7 @@ Written in QML and JavaScript using Quickshell and Omarchy's UI kit (`qs.Commons
 - **Auto-Focus App:** Clicking a notification card intelligently finds and focuses the originating application window in Hyprland (matching sender PID or client class) or launches it with `gtk-launch` (using `desktopEntry` or normalized app name).
 
 ### 5. Robust State Persistence & Localization
-- **Atomic Persistence:** State (read status, pins, snoozes, mutes, deleted keys) is saved atomically to `~/.local/state/omarchy/notifications/user-state.json`.
+- **SQLite Source of Truth (Read-Only Upstream Feed):** Treats Omarchy's `~/.local/state/omarchy/notifications/{live,history,quiet}.json` strictly as read-only feeds (never mutating daemon files). All plugin state and permanent deletion tombstones live in a WAL-mode SQLite database at `~/.local/state/omarchy/notification-center/store.db` with a compact derived `state-snapshot.json` watched by Quickshell's `FileView`. Legacy `user-state.json` is migrated automatically on first run.
 - **i18n Translation:** Uses Omarchy's `Commons.Translations` with catalogs in `i18n/` (English `en.json` default).
 
 ---
@@ -139,9 +139,25 @@ python3 manage.py send-test
 # Toggle Do Not Disturb (DND)
 python3 manage.py toggle-dnd
 
-# Set a timed focus mode (in seconds, e.g. 1800 for 30 minutes; -1 to cancel)
-python3 manage.py set-focus 1800
-python3 manage.py set-focus -1
+# Set a timed focus mode (in seconds, e.g. 1800 for 30 minutes; optional preset name; -1 to cancel)
+python3 manage.py set-focus -- 1800
+python3 manage.py set-focus -- -1
+
+# Sync read-only Omarchy feeds into SQLite store.db and refresh state-snapshot.json
+python3 manage.py sync
+
+# Delete or restore specific notification keys permanently in SQLite
+python3 manage.py delete-keys -- <key>
+python3 manage.py restore-keys -- <key>
+
+# Merge partial state fields transactionally in SQLite
+python3 manage.py merge-state -- '{"readKeys":{}}'
+
+# Copy a notification's verification code privately and auto-clear after 30s
+python3 manage.py copy-code -- <key>
+
+# Focus a running application window by app name / title hint
+python3 manage.py focus-app -- "Telegram"
 
 # Toggle Idle inhibitor / Night light
 python3 manage.py toggle-idle
@@ -151,6 +167,30 @@ python3 manage.py toggle-nightlight
 python3 manage.py clear
 python3 manage.py clear --all
 ```
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+|-----|--------|
+| `↑`/`↓`, `j`/`k` | Move selection |
+| `←`/`→`, `[`/`]` | Cycle filter chips |
+| `g`/`G`, `Ctrl+d`/`Ctrl+u` | Jump top / bottom / page scroll |
+| `/` | Focus search |
+| `n`/`N` | Next / previous item |
+| `Enter` | Activate primary action (open / copy OTP / wake) |
+| `d` | Dismiss selected |
+| `p` | Pin / unpin selected |
+| `s` | Snooze 1h / wake selected |
+| `c` | Copy text or verification code |
+| `o` | Open primary link |
+| `a` | Expand / collapse app group |
+| `m` | Mark all read |
+| `u` | Undo pending dismissal / mute |
+| `Space` | Play / pause active media |
+| `?` | Toggle keyboard shortcuts overlay |
+| `Esc` / `q` | Close overlay / clear search / close panel |
 
 ---
 
