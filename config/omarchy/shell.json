@@ -1,10 +1,10 @@
 {
   "bar": {
-    "background": "opaque",
+    "background": "glassy",
     "layout": {
       "center": [
         {
-          "format": "dddd h:mm AP",
+          "format": "dddd h:mm:ss AP",
           "formatAlt": "d MMMM 'W'ww yyyy",
           "id": "omarchy.clock",
           "verticalFormat": "HH\n—\nmm",
@@ -44,6 +44,12 @@
         },
         {
           "id": "omarchy.tray"
+        },
+        {
+          "id": "io.github.rafi-sama.audio-priority"
+        },
+        {
+          "id": "io.github.rafi-sama.sleep-doctor"
         },
         {
           "id": "io.github.charismapribadi.sticky-notes"
