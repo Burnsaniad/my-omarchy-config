@@ -14,15 +14,37 @@ BarWidget {
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property bool tooltipHovered: visible && !vertical && mouseArea.containsMouse
 
-  // Palette matching the architectural terminal aesthetic while honoring theme dark/light surface
+  // Palette derived live from Omarchy's active system theme (Commons.Color)
+  function luminance(col) {
+    return 0.299 * col.r + 0.587 * col.g + 0.114 * col.b
+  }
+
+  function themeTint(hueNorm, satScale) {
+    var rawSat = root.cThemeAccent.hslSaturation
+    var baseSat = (rawSat >= 0 && !isNaN(rawSat)) ? rawSat : 0
+    // Keep monochrome themes tastefully muted; keep vivid themes balanced
+    var sat = baseSat < 0.08 ? 0.18 : Math.max(0.28, Math.min(0.68, baseSat * satScale))
+    var light = root.isDarkSurface ? 0.66 : 0.36
+    return Qt.hsla(hueNorm, sat, light, 1.0)
+  }
+
+  function contrastOn(bg) {
+    var bright = root.luminance(bg) > 0.58
+    return bright
+      ? (root.isDarkSurface ? root.cPanel : root.cInk)
+      : (root.isDarkSurface ? root.cInk : root.cPanel)
+  }
+
   readonly property color cPanel: Commons.Color.popups.background
   readonly property color cInk: Commons.Color.popups.text
   readonly property color cMute: Util.alpha(Commons.Color.popups.text, 0.56)
   readonly property color cLine: Util.alpha(Commons.Color.popups.text, 0.16)
-  readonly property color cCool: "#6f9bd6"
-  readonly property color cWarn: "#d9b45a"
-  readonly property color cBad: "#e5626f"
-  readonly property color cOk: "#7fb069"
+  readonly property bool isDarkSurface: root.luminance(root.cPanel) < 0.5
+  readonly property color cThemeAccent: Commons.Color.accent
+  readonly property color cCool: root.themeTint(210 / 360.0, 0.95)
+  readonly property color cWarn: root.themeTint(42 / 360.0, 1.0)
+  readonly property color cBad: Commons.Color.urgent
+  readonly property color cOk: root.themeTint(108 / 360.0, 0.85)
 
   // User-configurable preferences (backed by shell.json via BarWidget.setting)
   property bool showCpu: true
@@ -44,7 +66,8 @@ BarWidget {
   property string defaultTab: "cpu"
   property bool compactMode: false
   property string popupPos: "anchor"
-  property color cAccent: "#e08a4a"
+  property string customAccent: ""
+  readonly property color cAccent: root.customAccent !== "" ? root.customAccent : root.cThemeAccent
 
   property int warnPct: 65
   property int critPct: 85
@@ -52,7 +75,7 @@ BarWidget {
   property int tempCritC: 85
 
   readonly property bool anyBarItemVisible: showCpu || showTemp || showMem || showGpu || showDn || showUp
-  readonly property var accentSwatches: ["#e08a4a", "#6f9bd6", "#7fb069", "#b48ead", "#e5626f"]
+  readonly property var accentSwatches: ["theme", "#e08a4a", "#6f9bd6", "#7fb069", "#b48ead", "#e5626f"]
 
   function syncSettings() {
     showCpu = setting("showCpu", true) !== false
@@ -76,8 +99,12 @@ BarWidget {
     procTab = defaultTab
     compactMode = setting("compact", false) === true
     popupPos = String(setting("popupPos", "anchor")) === "center" ? "center" : "anchor"
-    var acc = String(setting("accentColor", "#e08a4a"))
-    if (/^#[0-9a-fA-F]{6}$/.test(acc)) cAccent = acc
+    var acc = String(setting("accentColor", "")).trim()
+    if (acc === "" || acc === "theme" || !/^#[0-9a-fA-F]{6}$/.test(acc)) {
+      customAccent = ""
+    } else {
+      customAccent = acc
+    }
 
     warnPct = Math.max(40, Math.min(94, Number(setting("warnPct", 65)) || 65))
     critPct = Math.max(50, Math.min(99, Number(setting("critPct", 85)) || 85))
@@ -211,7 +238,10 @@ BarWidget {
     else if (key === "defaultTab") { defaultTab = value; procTab = value }
     else if (key === "compact") compactMode = value
     else if (key === "popupPos") popupPos = value
-    else if (key === "accentColor") cAccent = value
+    else if (key === "accentColor") {
+      var v = String(value || "").trim()
+      customAccent = (v === "" || v === "theme" || !/^#[0-9a-fA-F]{6}$/.test(v)) ? "" : v
+    }
     else if (key === "warnPct") {
       value = Math.max(40, Math.min(root.critPct - 1, Number(value) || 65))
       warnPct = value
@@ -250,7 +280,7 @@ BarWidget {
     setPref("defaultTab", "cpu", false)
     setPref("compact", false, true)
     setPref("popupPos", "anchor", false)
-    setPref("accentColor", "#e08a4a", false)
+    setPref("accentColor", "theme", false)
     setPref("critPct", 85, true)
     setPref("warnPct", 65, true)
     setPref("tempCritC", 85, true)
@@ -929,15 +959,16 @@ BarWidget {
     BarMod {
       visible: root.showCpu
       icon: "\u{F0EE0}"
-      iconColor: root.cCool
+      iconColor: root.cpuPercent > root.critPct ? root.cBad : Util.alpha(root.barForeground, 0.78)
       minValueWidth: Style.space(24)
       valueText: Commons.I18n.formatNumber(root.cpuPercent, 0) + "%"
+      valueColor: root.cpuPercent > root.critPct ? root.cBad : root.barForeground
     }
 
     BarMod {
       visible: root.showTemp
       icon: "\u{F050F}"
-      iconColor: root.cpuTempC > root.tempCritC ? root.cBad : root.cWarn
+      iconColor: root.cpuTempC > root.tempCritC ? root.cBad : Util.alpha(root.barForeground, 0.78)
       minValueWidth: Style.space(20)
       valueText: root.formatTemp(root.cpuTempC, false)
       valueColor: root.cpuTempC > root.tempCritC ? root.cBad : root.barForeground
@@ -946,15 +977,16 @@ BarWidget {
     BarMod {
       visible: root.showMem
       icon: "\u{F035B}"
-      iconColor: root.cAccent
+      iconColor: root.memPercent > root.critPct ? root.cBad : Util.alpha(root.barForeground, 0.78)
       minValueWidth: Style.space(24)
       valueText: Commons.I18n.formatNumber(root.memPercent, 0) + "%"
+      valueColor: root.memPercent > root.critPct ? root.cBad : root.barForeground
     }
 
     BarMod {
       visible: root.showGpu
       icon: "\u{F08AE}"
-      iconColor: root.cOk
+      iconColor: Util.alpha(root.barForeground, 0.78)
       minValueWidth: Style.space(24)
       valueText: root.gpuAvailable ? (Commons.I18n.formatNumber(root.gpuPercent, 0) + "%") : strings.t("unavailable")
     }
@@ -978,22 +1010,22 @@ BarWidget {
       BarMod {
         visible: root.showDn
         icon: "\u{F0045}"
-        iconColor: root.cOk
+        iconColor: root.rxBytesPerSec >= 1024 ? root.cAccent : Util.alpha(root.barForeground, 0.65)
         iconSpacing: Style.space(1)
         minValueWidth: Style.space(22)
         valueText: root.formatCompactRate(root.rxBytesPerSec)
-        valueColor: root.cOk
+        valueColor: root.barForeground
         valueOpacity: root.rxBytesPerSec >= 1024 ? 1.0 : 0.7
       }
 
       BarMod {
         visible: root.showUp
         icon: "\u{F005D}"
-        iconColor: root.cBad
+        iconColor: root.txBytesPerSec >= 1024 ? root.cAccent : Util.alpha(root.barForeground, 0.65)
         iconSpacing: Style.space(1)
         minValueWidth: Style.space(22)
         valueText: root.formatCompactRate(root.txBytesPerSec)
-        valueColor: root.cBad
+        valueColor: root.barForeground
         valueOpacity: root.txBytesPerSec >= 1024 ? 1.0 : 0.7
       }
     }
@@ -1152,7 +1184,7 @@ BarWidget {
           anchors.centerIn: parent
           textFormat: Text.PlainText; renderType: Text.NativeRendering
           text: "✓"
-          color: "#ffffff"
+          color: root.contrastOn(root.cAccent)
           font.family: Style.font.family
           font.pixelSize: root.pCaption - 1
           font.bold: true
@@ -1317,7 +1349,7 @@ BarWidget {
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         height: 2
-        color: Util.alpha("#ffffff", 0.78)
+        color: Util.alpha(root.contrastOn(root.cBad), 0.78)
         visible: kb.isArmed
         width: 0
 
@@ -1335,7 +1367,7 @@ BarWidget {
         anchors.centerIn: parent
         textFormat: Text.PlainText; renderType: Text.NativeRendering
         text: kb.isArmed ? strings.t("confirmKill") : "×"
-        color: kb.isArmed ? "#ffffff" : (kbMouse.containsMouse ? root.cBad : root.cMute)
+        color: kb.isArmed ? root.contrastOn(root.cBad) : (kbMouse.containsMouse ? root.cBad : root.cMute)
         font.family: Style.font.family
         font.pixelSize: kb.isArmed ? root.pCaption : root.pBodySmall
         font.bold: kb.isArmed
@@ -1781,14 +1813,33 @@ BarWidget {
                 Repeater {
                   model: root.accentSwatches
                   delegate: Rectangle {
+                    readonly property bool isThemeSwatch: modelData === "theme"
+                    readonly property bool isSelected: isThemeSwatch
+                      ? root.customAccent === ""
+                      : root.customAccent.toLowerCase() === modelData.toLowerCase()
                     width: Style.space(18)
                     height: Style.space(18)
-                    color: modelData
-                    border.width: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? 2 : 1
-                    border.color: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? root.cInk : root.cLine
+                    radius: 2
+                    color: isThemeSwatch ? root.cThemeAccent : modelData
+                    border.width: isSelected ? 2 : 1
+                    border.color: isSelected ? root.cInk : root.cLine
+
+                    // Small inner dot distinguishes the live system-theme swatch
+                    Rectangle {
+                      visible: parent.isThemeSwatch
+                      anchors.centerIn: parent
+                      width: Style.space(5)
+                      height: Style.space(5)
+                      radius: width / 2
+                      color: root.contrastOn(root.cThemeAccent)
+                    }
+
                     MouseArea {
                       anchors.fill: parent
+                      hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
+                      onEntered: if (parent.isThemeSwatch && root.bar) root.bar.showTooltip(parent, strings.t("themeSwatch"))
+                      onExited: if (parent.isThemeSwatch && root.bar) root.bar.hideTooltip(parent)
                       onClicked: root.setPref("accentColor", modelData, false)
                     }
                   }

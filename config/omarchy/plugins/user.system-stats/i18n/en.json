@@ -42,6 +42,7 @@
   "optAnchor": "Anchored",
   "optCenter": "Center",
   "optAccent": "Accent",
+  "themeSwatch": "System theme",
   "warnUsage": "Usage turns amber at",
   "critUsage": "Usage turns red at",
   "warnTemp": "Temp turns amber at",
