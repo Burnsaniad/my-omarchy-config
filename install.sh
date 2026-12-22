@@ -9,6 +9,16 @@ set -euo pipefail
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKUP_DIR="$HOME/.config-backups/$(date '+%Y%m%d_%H%M%S')"
 MODE="symlink"
+DEPS_MODE="prompt" # prompt | install | skip
+
+# Include user and mise shim paths so tools installed outside pacman are detected.
+for _extra_path in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
+  if [[ -d "$_extra_path" && ":$PATH:" != *":$_extra_path:"* ]]; then
+    PATH="$_extra_path:$PATH"
+  fi
+done
+unset _extra_path
+export PATH
 
 # Color helpers
 RED='\033[0;31m'
@@ -27,25 +37,120 @@ bold()  { echo -e "${BOLD}$*${NC}"; }
 # Parse arguments
 for arg in "$@"; do
   case "$arg" in
-    --copy|-c)    MODE="copy" ;;
-    --symlink|-s) MODE="symlink" ;;
+    --copy|-c)       MODE="copy" ;;
+    --symlink|-s)    MODE="symlink" ;;
+    --install-deps)  DEPS_MODE="install" ;;
+    --skip-deps)     DEPS_MODE="skip" ;;
     --help|-h)
       echo "Usage: ./install.sh [options]"
       echo "Options:"
-      echo "  -s, --symlink   Symlink config files into ~ (default: edits stay in git)"
-      echo "  -c, --copy      Copy config files into ~"
-      echo "  -h, --help      Show this help"
+      echo "  -s, --symlink      Symlink config files into ~ (default: edits stay in git)"
+      echo "  -c, --copy         Copy config files into ~"
+      echo "  --install-deps     Automatically install missing Arch packages with pacman"
+      echo "  --skip-deps        Check dependencies only; never prompt or run pacman"
+      echo "  -h, --help         Show this help"
       exit 0
       ;;
     *)
-      warn "Unknown option: $arg"
+      error "Unknown option: $arg (use --help for usage)"
+      exit 1
       ;;
   esac
 done
 
 bold "\n🚀 Installing my-config ($MODE mode) from: $DOTFILES_DIR\n"
 
-# Ensure target directories exist
+# 1. Check required, build, and recommended dependencies BEFORE linking/building
+# Format: "command:description:pacman-package"
+PACKAGES=(
+  # Core shell & CLI tools
+  "zsh:Shell:zsh"
+  "git:Version control (zinit & dotfiles):git"
+  "git-lfs:Git LFS (required by config/git/config):git-lfs"
+  "gh:GitHub CLI (git credential helper & chgh):github-cli"
+  "jq:JSON processor (hypr-zoom & toggle-bar-style):jq"
+  "python3:Python (plugin helpers & hypr-zoom-uninstall):python"
+  "flock:File locking (hypr-zoom & loader):util-linux"
+  "fzf:Fuzzy finder:fzf"
+  "bat:Syntax cat:bat"
+  "eza:Modern ls:eza"
+  "fd:Fast find:fd"
+  "rg:Ripgrep:ripgrep"
+  "zoxide:Smart cd:zoxide"
+  "mise:Runtime manager:mise"
+  "fastfetch:System info:fastfetch"
+  "vivid:LS_COLORS generator:vivid"
+  # Default desktop apps referenced in config
+  "kitty:Default terminal:kitty"
+  "nvim:Default editor:neovim"
+  "wl-paste:Clipboard helper (download --clipboard):wl-clipboard"
+  "notify-send:Desktop notifications:libnotify"
+  # Media downloader dependencies
+  "yt-dlp:Media downloader:yt-dlp"
+  "ffmpeg:Audio/video converter:ffmpeg"
+  # Build prerequisites (hypr-zoom-pan & chgh)
+  "cmake:CMake (builds hypr-zoom-pan):cmake"
+  "pkg-config:pkgconf (builds hypr-zoom-pan):pkgconf"
+  "g++:C++ compiler (builds hypr-zoom-pan):gcc"
+  "make:Make (builds chgh):make"
+  "go:Go compiler (builds chgh):go"
+)
+
+check_packages() {
+  MISSING_PKGS=()
+  local entry bin desc pkg seen=""
+  for entry in "${PACKAGES[@]}"; do
+    IFS=":" read -r bin desc pkg <<< "$entry"
+    if command -v "$bin" >/dev/null 2>&1; then
+      echo -e "  ${GREEN}✔${NC}  ${BOLD}${bin}${NC} (${desc})"
+    else
+      echo -e "  ${YELLOW}⚠️${NC}  ${BOLD}${bin}${NC} (${desc}) - ${YELLOW}not installed${NC}"
+      if [[ " $seen " != *" $pkg "* ]]; then
+        MISSING_PKGS+=("$pkg")
+        seen="$seen $pkg"
+      fi
+    fi
+  done
+}
+
+bold "🔍 Checking system dependencies...\n"
+check_packages
+
+if (( ${#MISSING_PKGS[@]} > 0 )); then
+  echo ""
+  if [[ "$DEPS_MODE" == "skip" ]]; then
+    info "Skipping dependency installation (--skip-deps)."
+  elif command -v pacman >/dev/null 2>&1; then
+    if [[ "$DEPS_MODE" == "install" ]]; then
+      info "Installing missing packages: ${MISSING_PKGS[*]}"
+      sudo pacman -S --needed --noconfirm "${MISSING_PKGS[@]}"
+      bold "\n🔍 Re-checking dependencies...\n"
+      check_packages
+    elif [[ -t 0 ]]; then
+      read -r -p "📦 Install missing packages now with pacman (${MISSING_PKGS[*]})? [Y/n]: " _ans
+      if [[ -z "$_ans" || "$_ans" =~ ^[Yy]$ ]]; then
+        sudo pacman -S --needed "${MISSING_PKGS[@]}"
+        bold "\n🔍 Re-checking dependencies...\n"
+        check_packages
+      fi
+      unset _ans
+    fi
+  fi
+
+  if (( ${#MISSING_PKGS[@]} > 0 )); then
+    bold "\n📦 To install remaining missing packages, run:"
+    echo -e "   ${CYAN}sudo pacman -S --needed ${MISSING_PKGS[*]}${NC}\n"
+  fi
+else
+  ok "\nAll dependencies are installed!\n"
+fi
+
+# Warn specifically if git-lfs is missing because config/git/config sets required = true
+if ! command -v git-lfs >/dev/null 2>&1; then
+  warn "git-lfs is not installed, and config/git/config enables '[filter \"lfs\"] required = true'."
+fi
+
+# Ensure base target directories exist
 mkdir -p \
   "$HOME/.local/bin" \
   "$HOME/.local/src" \
@@ -60,9 +165,12 @@ mkdir -p \
 backup_file() {
   local target="$1"
   local src="$2"
+  local resolved_target="" resolved_src=""
   if [[ -e "$target" || -L "$target" ]]; then
+    resolved_target="$(readlink -f "$target" 2>/dev/null || true)"
+    resolved_src="$(readlink -f "$src" 2>/dev/null || true)"
     # Skip backup if already symlinked to the exact source
-    if [[ -L "$target" ]] && [[ "$(readlink -f "$target")" == "$(readlink -f "$src")" ]]; then
+    if [[ -L "$target" && -n "$resolved_target" && "$resolved_target" == "$resolved_src" ]]; then
       return 0
     fi
     # Remove broken symlinks without backing them up
@@ -70,15 +178,39 @@ backup_file() {
       rm -f "$target"
       return 0
     fi
-    mkdir -p "$BACKUP_DIR"
-    cp -d "$target" "$BACKUP_DIR/" 2>/dev/null || mv "$target" "$BACKUP_DIR/"
-    info "Backed up existing $(basename "$target") -> $BACKUP_DIR/"
+    local rel backup_dest
+    if [[ "$target" == "$HOME/"* ]]; then
+      rel="${target#"$HOME"/}"
+    else
+      rel="$(basename "$target")"
+    fi
+    backup_dest="$BACKUP_DIR/$rel"
+    mkdir -p "$(dirname "$backup_dest")"
+    cp -a "$target" "$backup_dest" 2>/dev/null || mv "$target" "$backup_dest"
+    info "Backed up existing $rel -> $backup_dest"
   fi
 }
 
 install_item() {
   local src="$1"
   local dest="$2"
+
+  if [[ ! -e "$src" ]]; then
+    warn "Source missing, skipping: $src"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$dest")"
+
+  if [[ "$MODE" == "symlink" && -L "$dest" ]]; then
+    local resolved_dest resolved_src
+    resolved_dest="$(readlink -f "$dest" 2>/dev/null || true)"
+    resolved_src="$(readlink -f "$src" 2>/dev/null || true)"
+    if [[ -n "$resolved_dest" && "$resolved_dest" == "$resolved_src" ]]; then
+      ok "Already linked: $dest -> $src"
+      return 0
+    fi
+  fi
 
   backup_file "$dest" "$src"
   rm -rf "$dest"
@@ -98,7 +230,7 @@ if [[ -L "$HOME/.config/omarchy/plugins/user.custom-bar" && ! -e "$HOME/.config/
   info "Removed stale symlink: $HOME/.config/omarchy/plugins/user.custom-bar"
 fi
 
-# 1. Shell & prompt
+# 2. Shell & prompt
 SHELL_LINKS=(
   "shell/.zshrc:$HOME/.zshrc"
   "shell/.p10k.zsh:$HOME/.p10k.zsh"
@@ -110,7 +242,7 @@ for entry in "${SHELL_LINKS[@]}"; do
   install_item "$DOTFILES_DIR/$rel_src" "$dest"
 done
 
-# 2. XDG configs
+# 3. XDG configs
 CONFIG_LINKS=(
   "config/git/config:$HOME/.config/git/config"
   "config/hypr:$HOME/.config/hypr"
@@ -127,7 +259,7 @@ for entry in "${CONFIG_LINKS[@]}"; do
   install_item "$DOTFILES_DIR/$rel_src" "$dest"
 done
 
-# 3. Omarchy plugins
+# 4. Omarchy plugins
 OMARCHY_PLUGINS=(
   "io.github.shrobin13.global-window-tree"
   "user.calendar-panel"
@@ -144,7 +276,7 @@ for plugin in "${OMARCHY_PLUGINS[@]}"; do
   fi
 done
 
-# 4. User binaries
+# 5. User binaries
 BIN_SCRIPTS=(
   "download"
   "toggle-bar-style"
@@ -161,85 +293,88 @@ for script in "${BIN_SCRIPTS[@]}"; do
   chmod +x "$src" "$dest"
 done
 
-# 5. Tools & native plugins
+# 6. Tools & native plugins
 install_item "$DOTFILES_DIR/tools/hypr-zoom-pan" "$HOME/.local/src/hypr-zoom-pan"
 
 if [[ -d "$HOME/.local/src/hypr-zoom-pan" ]]; then
-  if command -v cmake >/dev/null 2>&1 && \
-     command -v pkg-config >/dev/null 2>&1 && \
-     pkg-config --exists hyprland 2>/dev/null && \
-     (command -v g++ >/dev/null 2>&1 || command -v clang++ >/dev/null 2>&1 || command -v c++ >/dev/null 2>&1); then
+  missing_hypr_deps=()
+  command -v cmake >/dev/null 2>&1 || missing_hypr_deps+=("cmake")
+  command -v pkg-config >/dev/null 2>&1 || missing_hypr_deps+=("pkg-config (pkgconf)")
+  if ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1 && ! command -v c++ >/dev/null 2>&1; then
+    missing_hypr_deps+=("C++ compiler (gcc)")
+  fi
+  if command -v pkg-config >/dev/null 2>&1 && ! pkg-config --exists hyprland 2>/dev/null; then
+    missing_hypr_deps+=("hyprland dev headers ($(pkg-config --print-errors --exists hyprland 2>&1 | tr '\n' ' '))")
+  fi
+
+  if (( ${#missing_hypr_deps[@]} == 0 )); then
+    src_dir="$HOME/.local/src/hypr-zoom-pan"
+    build_dir="$src_dir/build"
+    # Clear stale CMake cache if the source directory moved (e.g. repo restructured).
+    if [[ -f "$build_dir/CMakeCache.txt" ]]; then
+      cached_src="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build_dir/CMakeCache.txt" | head -n 1)"
+      actual_src="$(readlink -f "$src_dir" 2>/dev/null || printf '%s' "$src_dir")"
+      resolved_cached="$(readlink -f "$cached_src" 2>/dev/null || printf '%s' "$cached_src")"
+      if [[ -n "$cached_src" && "$resolved_cached" != "$actual_src" && "$cached_src" != "$src_dir" ]]; then
+        info "Removing stale CMake build cache ($cached_src -> $src_dir)..."
+        rm -rf "$build_dir"
+      fi
+    fi
+
     info "Building hypr-zoom-pan plugin..."
-    if cmake -S "$HOME/.local/src/hypr-zoom-pan" -B "$HOME/.local/src/hypr-zoom-pan/build" >/dev/null && \
-       cmake --build "$HOME/.local/src/hypr-zoom-pan/build" -j"$(nproc)" >/dev/null && \
-       cmake --install "$HOME/.local/src/hypr-zoom-pan/build" >/dev/null; then
+    build_log="$(mktemp)"
+    if cmake -S "$src_dir" -B "$build_dir" >"$build_log" 2>&1 && \
+       cmake --build "$build_dir" -j"$(nproc)" >>"$build_log" 2>&1 && \
+       cmake --install "$build_dir" >>"$build_log" 2>&1; then
       ok "Built and installed hypr-zoom-pan.so -> $HOME/.local/lib/hypr-zoom-pan/"
     else
-      warn "hypr-zoom-pan build failed; skipping plugin build (run hypr-zoom-rebuild later)."
+      warn "hypr-zoom-pan build failed (run hypr-zoom-rebuild after fixing):"
+      tail -n 20 "$build_log" >&2
     fi
+    rm -f "$build_log"
   else
-    warn "Missing build prerequisites (cmake, pkg-config, hyprland headers, or C++ compiler); skipping hypr-zoom-pan build."
+    warn "Skipping hypr-zoom-pan build — missing: ${missing_hypr_deps[*]}"
   fi
 fi
 
 if [[ -d "$DOTFILES_DIR/tools/chgh" ]]; then
-  if command -v go >/dev/null 2>&1; then
+  missing_chgh_deps=()
+  command -v make >/dev/null 2>&1 || missing_chgh_deps+=("make")
+  command -v go >/dev/null 2>&1 || missing_chgh_deps+=("go")
+
+  if (( ${#missing_chgh_deps[@]} == 0 )); then
     info "Building and installing chgh..."
-    if make -C "$DOTFILES_DIR/tools/chgh" install >/dev/null 2>&1; then
+    chgh_log="$(mktemp)"
+    if make -C "$DOTFILES_DIR/tools/chgh" install >"$chgh_log" 2>&1; then
       ok "Built and installed chgh -> $HOME/.local/bin/chgh"
     else
-      warn "chgh build failed; run 'make -C $DOTFILES_DIR/tools/chgh install' later."
+      warn "chgh build failed (run 'make -C $DOTFILES_DIR/tools/chgh install' after fixing):"
+      tail -n 20 "$chgh_log" >&2
     fi
+    rm -f "$chgh_log"
   elif [[ -x "$DOTFILES_DIR/tools/chgh/chgh" ]]; then
     install -m 755 "$DOTFILES_DIR/tools/chgh/chgh" "$HOME/.local/bin/chgh"
     ok "Installed prebuilt chgh -> $HOME/.local/bin/chgh"
   else
-    warn "Go not found; skipping chgh build."
+    warn "Skipping chgh build — missing: ${missing_chgh_deps[*]}"
   fi
 fi
 
-# 6. Rescan Omarchy shell plugins (layout & enabled plugins come from symlinked shell.json)
+# 7. Rescan Omarchy shell plugins (layout & enabled plugins come from symlinked shell.json)
 if command -v omarchy-shell >/dev/null 2>&1; then
   info "Rescanning Omarchy shell plugins..."
   omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 fi
 
-# 7. Check for required & recommended CLI tools
-bold "\n🔍 Checking system packages...\n"
-
-PACKAGES=(
-  "zsh:Shell:zsh"
-  "fzf:Fuzzy finder:fzf"
-  "bat:Syntax cat:bat"
-  "eza:Modern ls:eza"
-  "fd:Fast find:fd"
-  "rg:Ripgrep:ripgrep"
-  "zoxide:Smart cd:zoxide"
-  "mise:Runtime manager:mise"
-  "fastfetch:System info:fastfetch"
-  "yt-dlp:Media downloader:yt-dlp"
-  "ffmpeg:Audio/video converter:ffmpeg"
-  "vivid:LS_COLORS generator:vivid"
-)
-
-MISSING_PKGS=()
-
-for entry in "${PACKAGES[@]}"; do
-  IFS=":" read -r bin desc pkg <<< "$entry"
-  if command -v "$bin" >/dev/null 2>&1; then
-    echo -e "  ${GREEN}✔${NC}  ${BOLD}${bin}${NC} (${desc})"
-  else
-    echo -e "  ${YELLOW}⚠️${NC}  ${BOLD}${bin}${NC} (${desc}) - ${YELLOW}not installed${NC}"
-    MISSING_PKGS+=("$pkg")
-  fi
-done
-
-if (( ${#MISSING_PKGS[@]} > 0 )); then
-  bold "\n📦 To install missing tools, run:"
-  echo -e "   ${CYAN}sudo pacman -S --needed ${MISSING_PKGS[*]}${NC}\n"
-else
-  bold "\n🎉 All core tools are installed!"
+bold "\n✅ Setup complete!"
+if command -v mise >/dev/null 2>&1; then
+  echo -e "   Sync mise toolchains with: ${CYAN}mise install${NC}"
 fi
-
-bold "\n✅ Setup complete! Reload your shell with:"
-echo -e "   ${CYAN}source ~/.zshrc${NC} or restart your terminal.\n"
+if command -v zsh >/dev/null 2>&1; then
+  if [[ "${SHELL:-}" != */zsh ]]; then
+    echo -e "   Start zsh with ${CYAN}zsh${NC} (or set default: ${CYAN}chsh -s \"$(command -v zsh)\"${NC})"
+  else
+    echo -e "   Reload your shell with: ${CYAN}source ~/.zshrc${NC} or restart your terminal."
+  fi
+fi
+echo ""
