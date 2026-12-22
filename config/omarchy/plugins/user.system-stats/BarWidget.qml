@@ -1,5 +1,7 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
+import Quickshell.Widgets
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -77,10 +79,12 @@ BarWidget {
     var acc = String(setting("accentColor", "#e08a4a"))
     if (/^#[0-9a-fA-F]{6}$/.test(acc)) cAccent = acc
 
-    warnPct = Math.max(40, Math.min(95, Number(setting("warnPct", 65)) || 65))
+    warnPct = Math.max(40, Math.min(94, Number(setting("warnPct", 65)) || 65))
     critPct = Math.max(50, Math.min(99, Number(setting("critPct", 85)) || 85))
+    if (warnPct >= critPct) warnPct = Math.max(40, critPct - 1)
     tempWarnC = Math.max(50, Math.min(90, Number(setting("tempWarnC", 72)) || 72))
     tempCritC = Math.max(60, Math.min(100, Number(setting("tempCritC", 85)) || 85))
+    if (tempWarnC >= tempCritC) tempWarnC = Math.max(50, tempCritC - 1)
   }
 
   Component.onCompleted: syncSettings()
@@ -96,12 +100,16 @@ BarWidget {
   property bool popupOpen: false
   onPopupOpenChanged: if (popupOpen) root.pollStats()
   property bool settingsOpen: false
+  property bool advancedSettingsOpen: false
   property bool taskManagerOpen: false
   property bool paused: false
   property string procTab: "cpu"
   property string armedPid: ""
   property string taskFilter: ""
   property string taskSort: "cpu"
+  property bool taskSortAsc: false
+  property int _iconEpoch: 0
+  property var _cacheBox: ({ index: null, icons: {} })
   property string killStatusMsg: ""
   property bool killStatusError: false
   property string _pendingKillPid: ""
@@ -204,10 +212,19 @@ BarWidget {
     else if (key === "compact") compactMode = value
     else if (key === "popupPos") popupPos = value
     else if (key === "accentColor") cAccent = value
-    else if (key === "warnPct") warnPct = value
-    else if (key === "critPct") critPct = value
-    else if (key === "tempWarnC") tempWarnC = value
-    else if (key === "tempCritC") tempCritC = value
+    else if (key === "warnPct") {
+      value = Math.max(40, Math.min(root.critPct - 1, Number(value) || 65))
+      warnPct = value
+    } else if (key === "critPct") {
+      value = Math.max(root.warnPct + 1, Math.min(99, Number(value) || 85))
+      critPct = value
+    } else if (key === "tempWarnC") {
+      value = Math.max(50, Math.min(root.tempCritC - 1, Number(value) || 72))
+      tempWarnC = value
+    } else if (key === "tempCritC") {
+      value = Math.max(root.tempWarnC + 1, Math.min(100, Number(value) || 85))
+      tempCritC = value
+    }
 
     if (root.bar) {
       var arg = isJson ? (Util.shellQuote(JSON.stringify(value)) + " --json") : Util.shellQuote(String(value))
@@ -234,10 +251,159 @@ BarWidget {
     setPref("compact", false, true)
     setPref("popupPos", "anchor", false)
     setPref("accentColor", "#e08a4a", false)
-    setPref("warnPct", 65, true)
     setPref("critPct", 85, true)
-    setPref("tempWarnC", 72, true)
+    setPref("warnPct", 65, true)
     setPref("tempCritC", 85, true)
+    setPref("tempWarnC", 72, true)
+  }
+
+  function setProcTab(tab) {
+    var next = tab === "ram" ? "ram" : "cpu"
+    root.setPref("defaultTab", next, false)
+  }
+
+  function cycleRefresh() {
+    var opts = [500, 1000, 2000, 5000]
+    var idx = opts.indexOf(root.pollMs)
+    var next = opts[(idx + 1) % opts.length]
+    root.setPref("pollMs", next, true)
+  }
+
+  function cycleProcCount() {
+    var opts = [3, 5, 8]
+    var idx = opts.indexOf(root.procCount)
+    var next = opts[(idx + 1) % opts.length]
+    root.setPref("procCount", next, true)
+  }
+
+  function toggleTaskSort(key) {
+    if (root.taskSort === key) {
+      root.taskSortAsc = !root.taskSortAsc
+    } else {
+      root.taskSort = key
+      root.taskSortAsc = (key === "name" || key === "pid")
+    }
+  }
+
+  function buildDesktopIconIndex() {
+    var map = {}
+    var model = DesktopEntries.applications
+    var vals = model && model.values ? model.values : []
+    for (var i = 0; i < vals.length; i++) {
+      var e = vals[i]
+      if (!e || !e.icon) continue
+      var ic = String(e.icon)
+      var idLow = String(e.id || "").toLowerCase().replace(/\.desktop$/, "")
+      if (idLow) {
+        if (!map[idLow]) map[idLow] = ic
+        var lastSeg = idLow.split(".").pop()
+        if (lastSeg && !map[lastSeg]) map[lastSeg] = ic
+        if (lastSeg && lastSeg.length > 15 && !map[lastSeg.slice(0, 15)]) map[lastSeg.slice(0, 15)] = ic
+      }
+      var nameLow = String(e.name || "").toLowerCase()
+      if (nameLow && !map[nameLow]) map[nameLow] = ic
+      var wmLow = String(e.startupClass || "").toLowerCase()
+      if (wmLow && !map[wmLow]) map[wmLow] = ic
+      var cmd = e.command
+      if (cmd && cmd.length > 0) {
+        var bin = String(cmd[0] || "").split("/").pop().toLowerCase()
+        if (bin) {
+          if (!map[bin]) map[bin] = ic
+          var binClean = bin.replace(/-(bin|esr|wrapped)$/, "")
+          if (binClean && !map[binClean]) map[binClean] = ic
+          if (bin.length > 15 && !map[bin.slice(0, 15)]) map[bin.slice(0, 15)] = ic
+          if (binClean.length > 15 && !map[binClean.slice(0, 15)]) map[binClean.slice(0, 15)] = ic
+        }
+      }
+    }
+    return map
+  }
+
+  function resolveAppIcon(procName, epoch) {
+    void epoch
+    var raw = String(procName || "").trim()
+    if (!raw) return ""
+    var box = root._cacheBox
+    if (Object.prototype.hasOwnProperty.call(box.icons, raw)) return box.icons[raw]
+
+    var lower = raw.toLowerCase()
+    var base = lower.replace(/-(bin|esr|wrapped|sandbox)$/, "").replace(/[_ ]?(crashpad|helper|gpu|renderer).*$/, "")
+    var firstTok = base.split(/\s+/)[0] || ""
+
+    var found = ""
+    // Skip expensive lookup for kernel threads
+    if (/^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|idle_inject|khugepaged|watchdog|jbd2|nvme)/.test(lower)) {
+      box.icons[raw] = ""
+      return ""
+    }
+
+    // 1. Common Linux comm aliases
+    var aliases = {
+      "chrome": "google-chrome",
+      "google-chrome-s": "google-chrome",
+      "chrome_crashpad": "google-chrome",
+      "chrome-sandbox": "google-chrome",
+      "chromium-browse": "chromium",
+      "isolated web co": "firefox",
+      "web content": "firefox",
+      "webextensions": "firefox",
+      "privileged cont": "firefox",
+      "rdd process": "firefox",
+      "socket process": "firefox",
+      "code-oss": "visual-studio-code",
+      "code": "visual-studio-code",
+      "electron": "electron",
+      "msedge": "microsoft-edge",
+      "gnome-terminal-": "org.gnome.Terminal",
+      "nautilus": "org.gnome.Nautilus",
+      "soffice.bin": "libreoffice-startcenter",
+      "python3": "python",
+      "python3.11": "python",
+      "python3.12": "python",
+      "python3.13": "python",
+      "node": "nodejs",
+      "mpv": "mpv",
+      "vlc": "vlc",
+      "obs": "com.obsproject.Studio"
+    }
+
+    var candidates = [raw, lower]
+    if (aliases[lower]) candidates.push(aliases[lower])
+    if (base && base !== lower) candidates.push(base)
+    if (firstTok && firstTok !== base && firstTok !== lower) candidates.push(firstTok)
+
+    if (!box.index) box.index = root.buildDesktopIconIndex()
+    var idx = box.index
+
+    for (var i = 0; i < candidates.length && !found; i++) {
+      var c = candidates[i]
+      if (!c) continue
+      var de = DesktopEntries.byId(c)
+      if (!de && typeof DesktopEntries.heuristicLookup === "function") de = DesktopEntries.heuristicLookup(c)
+      if (de && de.icon) {
+        var p1 = Quickshell.iconPath(de.icon, true)
+        if (p1) { found = p1; break }
+      }
+      var mapped = idx[c.toLowerCase()]
+      if (mapped) {
+        var p2 = Quickshell.iconPath(mapped, true)
+        if (p2) { found = p2; break }
+      }
+      var p3 = Quickshell.iconPath(c, true)
+      if (p3) { found = p3; break }
+    }
+
+    box.icons[raw] = found
+    return found
+  }
+
+  function fallbackIconGlyph(procName) {
+    var lower = String(procName || "").toLowerCase()
+    if (/^(bash|zsh|fish|sh|dash|ash|tmux|screen|kitty|alacritty|foot|ghostty|wezterm|nvim|vim|btop|htop|top|ssh|sudo|git|cargo|node|python|ruby|go|make|rg|fzf)/.test(lower))
+      return "\u{F018D}" // terminal
+    if (/^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|quickshell|xwayland|seatd|logind)/.test(lower))
+      return "\u{F0493}" // cog
+    return "\u{F01BC}" // cube / generic process
   }
 
   function sanitizePlain(value) {
@@ -339,11 +505,12 @@ BarWidget {
       })
     }
     var sortKey = root.taskSort
+    var dir = root.taskSortAsc ? 1 : -1
     list.sort(function(a, b) {
-      if (sortKey === "mem") return (b.mem - a.mem) || (b.cpu - a.cpu)
-      if (sortKey === "pid") return (Number(a.pid) || 0) - (Number(b.pid) || 0)
-      if (sortKey === "name") return String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase())
-      return (b.cpu - a.cpu) || (b.mem - a.mem)
+      if (sortKey === "mem") return dir * ((a.mem - b.mem) || (a.cpu - b.cpu))
+      if (sortKey === "pid") return dir * ((Number(a.pid) || 0) - (Number(b.pid) || 0))
+      if (sortKey === "name") return dir * String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase())
+      return dir * ((a.cpu - b.cpu) || (a.mem - b.mem))
     })
     return list
   }
@@ -684,11 +851,21 @@ BarWidget {
     onTriggered: root.killStatusMsg = ""
   }
 
+  Connections {
+    target: DesktopEntries
+    function onApplicationsChanged() {
+      root._cacheBox.index = null
+      root._cacheBox.icons = {}
+      root._iconEpoch++
+    }
+  }
+
   // Crisp native-rendered text matching Omarchy's WidgetButton
   component CrispText: Text {
     textFormat: Text.PlainText
     font.family: root.barFont
     renderType: Text.NativeRendering
+    font.features: ({ "tnum": 1 })
   }
 
   // Top bar icon + value module using Omarchy's OpticalGlyph
@@ -697,7 +874,10 @@ BarWidget {
     property color iconColor: root.cCool
     property string valueText: ""
     property color valueColor: root.barForeground
-    spacing: Style.space(4)
+    property real valueOpacity: 1.0
+    property int iconSpacing: Style.space(3)
+    property int minValueWidth: 0
+    spacing: iconSpacing
     anchors.verticalCenter: parent.verticalCenter
 
     OpticalGlyph {
@@ -711,8 +891,11 @@ BarWidget {
     }
 
     CrispText {
+      width: Math.max(implicitWidth, parent.minValueWidth)
+      horizontalAlignment: Text.AlignLeft
       text: parent.valueText
       color: parent.valueColor
+      opacity: parent.valueOpacity
       font.pixelSize: Style.font.body
       anchors.verticalCenter: parent.verticalCenter
     }
@@ -730,7 +913,7 @@ BarWidget {
   Row {
     id: contentRow
     anchors.centerIn: parent
-    spacing: Style.space(11)
+    spacing: Style.space(10)
 
     OpticalGlyph {
       visible: !root.anyBarItemVisible
@@ -747,6 +930,7 @@ BarWidget {
       visible: root.showCpu
       icon: "\u{F0EE0}"
       iconColor: root.cCool
+      minValueWidth: Style.space(24)
       valueText: Commons.I18n.formatNumber(root.cpuPercent, 0) + "%"
     }
 
@@ -754,6 +938,7 @@ BarWidget {
       visible: root.showTemp
       icon: "\u{F050F}"
       iconColor: root.cpuTempC > root.tempCritC ? root.cBad : root.cWarn
+      minValueWidth: Style.space(20)
       valueText: root.formatTemp(root.cpuTempC, false)
       valueColor: root.cpuTempC > root.tempCritC ? root.cBad : root.barForeground
     }
@@ -762,6 +947,7 @@ BarWidget {
       visible: root.showMem
       icon: "\u{F035B}"
       iconColor: root.cAccent
+      minValueWidth: Style.space(24)
       valueText: Commons.I18n.formatNumber(root.memPercent, 0) + "%"
     }
 
@@ -769,23 +955,47 @@ BarWidget {
       visible: root.showGpu
       icon: "\u{F08AE}"
       iconColor: root.cOk
+      minValueWidth: Style.space(24)
       valueText: root.gpuAvailable ? (Commons.I18n.formatNumber(root.gpuPercent, 0) + "%") : strings.t("unavailable")
     }
 
-    BarMod {
-      visible: root.showDn
-      icon: "\u{F0045}"
-      iconColor: root.cOk
-      valueText: root.formatCompactRate(root.rxBytesPerSec)
-      valueColor: root.cOk
+    // Visual hairline separating compute stats from the unified network pair
+    Rectangle {
+      visible: (root.showCpu || root.showTemp || root.showMem || root.showGpu) && (root.showDn || root.showUp)
+      width: 1
+      height: Style.space(12)
+      color: Util.alpha(root.barForeground, 0.22)
+      anchors.verticalCenter: parent.verticalCenter
     }
 
-    BarMod {
-      visible: root.showUp
-      icon: "\u{F005D}"
-      iconColor: root.cBad
-      valueText: root.formatCompactRate(root.txBytesPerSec)
-      valueColor: root.cBad
+    // Unified network throughput group (↓ and ↑ paired tightly)
+    Row {
+      id: netBarGroup
+      visible: root.showDn || root.showUp
+      spacing: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+
+      BarMod {
+        visible: root.showDn
+        icon: "\u{F0045}"
+        iconColor: root.cOk
+        iconSpacing: Style.space(1)
+        minValueWidth: Style.space(22)
+        valueText: root.formatCompactRate(root.rxBytesPerSec)
+        valueColor: root.cOk
+        valueOpacity: root.rxBytesPerSec >= 1024 ? 1.0 : 0.7
+      }
+
+      BarMod {
+        visible: root.showUp
+        icon: "\u{F005D}"
+        iconColor: root.cBad
+        iconSpacing: Style.space(1)
+        minValueWidth: Style.space(22)
+        valueText: root.formatCompactRate(root.txBytesPerSec)
+        valueColor: root.cBad
+        valueOpacity: root.txBytesPerSec >= 1024 ? 1.0 : 0.7
+      }
     }
   }
 
@@ -870,8 +1080,18 @@ BarWidget {
     onPaint: {
       var ctx = getContext("2d")
       ctx.clearRect(0, 0, width, height)
+      if (width <= 0 || height <= 0) return
+
+      // Faint 50% horizontal reference hairline
+      ctx.beginPath()
+      ctx.moveTo(0, Math.round(height / 2) + 0.5)
+      ctx.lineTo(width, Math.round(height / 2) + 0.5)
+      ctx.strokeStyle = Qt.rgba(root.cInk.r, root.cInk.g, root.cInk.b, 0.08)
+      ctx.lineWidth = 1
+      ctx.stroke()
+
       var arr = sp.values || []
-      if (arr.length < 2 || width <= 0 || height <= 0) return
+      if (arr.length < 2) return
 
       var maxV = sp.maxValue > 0 ? sp.maxValue : 100
       var step = width / (root.histLen - 1)
@@ -960,6 +1180,7 @@ BarWidget {
     id: rrow
     property string label: ""
     property int value: 65
+    property string displayText: ""
     property int minVal: 40
     property int maxVal: 95
     property string unit: "%"
@@ -1025,11 +1246,141 @@ BarWidget {
       width: Style.space(44)
       horizontalAlignment: Text.AlignRight
       textFormat: Text.PlainText; renderType: Text.NativeRendering
-      text: rrow.value + rrow.unit
+      text: rrow.displayText !== "" ? rrow.displayText : (rrow.value + rrow.unit)
       color: root.cInk
       font.family: Style.font.family
       font.pixelSize: root.pBodySmall
       anchors.verticalCenter: parent.verticalCenter
+    }
+  }
+
+  component AppIcon: Item {
+    id: aic
+    property string procName: ""
+    readonly property string iconUrl: root.resolveAppIcon(aic.procName, root._iconEpoch)
+    width: Style.space(16)
+    height: Style.space(16)
+
+    IconImage {
+      id: realIcon
+      anchors.fill: parent
+      source: aic.iconUrl
+      implicitSize: Style.space(16)
+      asynchronous: true
+      mipmap: true
+      visible: aic.iconUrl !== "" && status === Image.Ready
+    }
+
+    OpticalGlyph {
+      anchors.centerIn: parent
+      width: Style.space(14)
+      height: Style.space(14)
+      paintedSize: Style.space(12)
+      fontFamily: root.barFont
+      text: root.fallbackIconGlyph(aic.procName)
+      color: root.cMute
+      opacity: 0.72
+      visible: !realIcon.visible
+    }
+  }
+
+  component KillButton: Item {
+    id: kb
+    property string pid: ""
+    property string name: ""
+    property bool rowHovered: false
+    readonly property bool isArmed: root.armedPid === kb.pid && kb.pid !== ""
+
+    width: Style.space(44)
+    height: Style.space(22)
+
+    Rectangle {
+      id: kbRect
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      width: kb.isArmed ? Style.space(44) : Style.space(22)
+      height: Style.space(22)
+      radius: 2
+      clip: true
+      visible: kb.rowHovered || kb.isArmed
+      color: kb.isArmed ? root.cBad : (kbMouse.containsMouse ? Util.alpha(root.cBad, 0.14) : "transparent")
+      border.width: 1
+      border.color: kb.isArmed ? root.cBad : (kbMouse.containsMouse ? root.cBad : root.cLine)
+
+      Behavior on width {
+        NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      }
+
+      // Shrinking 2.5s confirmation countdown bar matching armTimer.interval
+      Rectangle {
+        id: kbCountdown
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        height: 2
+        color: Util.alpha("#ffffff", 0.78)
+        visible: kb.isArmed
+        width: 0
+
+        NumberAnimation on width {
+          id: kbCountdownAnim
+          running: kb.isArmed
+          from: Style.space(44)
+          to: 0
+          duration: armTimer.interval
+          easing.type: Easing.Linear
+        }
+      }
+
+      Text {
+        anchors.centerIn: parent
+        textFormat: Text.PlainText; renderType: Text.NativeRendering
+        text: kb.isArmed ? strings.t("confirmKill") : "×"
+        color: kb.isArmed ? "#ffffff" : (kbMouse.containsMouse ? root.cBad : root.cMute)
+        font.family: Style.font.family
+        font.pixelSize: kb.isArmed ? root.pCaption : root.pBodySmall
+        font.bold: kb.isArmed
+      }
+
+      MouseArea {
+        id: kbMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: function(mouse) {
+          root.armOrKill(kb.pid, kb.name, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+        }
+      }
+    }
+  }
+
+  component ColHeaderBtn: Item {
+    id: chb
+    property string label: ""
+    property string sortKey: ""
+    property int align: Text.AlignRight
+    readonly property bool active: root.taskSort === chb.sortKey
+    readonly property string arrow: chb.active ? (root.taskSortAsc ? " ↑" : " ↓") : ""
+
+    height: Style.space(20)
+
+    Text {
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width
+      horizontalAlignment: chb.align
+      textFormat: Text.PlainText; renderType: Text.NativeRendering
+      text: chb.label + chb.arrow
+      color: chb.active ? root.cAccent : (chbMouse.containsMouse ? root.cInk : root.cMute)
+      font.family: Style.font.family
+      font.pixelSize: root.pCaption
+      font.bold: chb.active
+    }
+
+    MouseArea {
+      id: chbMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.toggleTaskSort(chb.sortKey)
     }
   }
 
@@ -1061,18 +1412,31 @@ BarWidget {
 
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Escape) {
-          root.popupOpen = false
+          if (taskSearchInput.activeFocus && taskSearchInput.text.length > 0) {
+            taskSearchInput.text = ""
+            root.taskFilter = ""
+            rootItem.forceActiveFocus()
+          } else {
+            root.popupOpen = false
+          }
           event.accepted = true
         } else if (event.key === Qt.Key_Space && !taskSearchInput.activeFocus) {
           root.paused = !root.paused
           event.accepted = true
-        } else if (event.key === Qt.Key_Tab && !taskSearchInput.activeFocus) {
-          root.procTab = root.procTab === "cpu" ? "ram" : "cpu"
+        } else if (event.key === Qt.Key_Tab && !taskSearchInput.activeFocus && !root.settingsOpen && !root.taskManagerOpen) {
+          root.setProcTab(root.procTab === "cpu" ? "ram" : "cpu")
           event.accepted = true
         } else if (event.key === Qt.Key_T && !taskSearchInput.activeFocus) {
           root.settingsOpen = false
           root.taskManagerOpen = !root.taskManagerOpen
           if (root.taskManagerOpen) root.pollProcs(true)
+          event.accepted = true
+        } else if (event.key === Qt.Key_B && !taskSearchInput.activeFocus) {
+          root.popupOpen = false
+          if (root.bar) root.bar.run("omarchy-launch-tui btop")
+          event.accepted = true
+        } else if (event.key === Qt.Key_Slash && root.taskManagerOpen && !root.settingsOpen && !taskSearchInput.activeFocus) {
+          taskSearchInput.forceActiveFocus()
           event.accepted = true
         }
       }
@@ -1113,12 +1477,44 @@ BarWidget {
               font.bold: true
             }
 
-            Text {
-              textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: "up " + root.uptimeStr + " · load " + root.loadAvg
-              color: root.cMute
-              font.family: Style.font.family
-              font.pixelSize: root.pCaption + 1
+            Row {
+              spacing: Style.space(6)
+
+              Text {
+                textFormat: Text.PlainText; renderType: Text.NativeRendering
+                text: "up " + root.uptimeStr + " · load " + root.loadAvg
+                color: root.cMute
+                font.family: Style.font.family
+                font.pixelSize: root.pCaption + 1
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Rectangle {
+                visible: root.paused
+                implicitWidth: pausedLbl.implicitWidth + Style.space(10)
+                implicitHeight: Style.space(16)
+                radius: 2
+                color: Util.alpha(root.cWarn, 0.16)
+                border.width: 1
+                border.color: Util.alpha(root.cWarn, 0.55)
+                anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                  id: pausedLbl
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText; renderType: Text.NativeRendering
+                  text: strings.t("paused") + " · " + strings.t("resume")
+                  color: root.cWarn
+                  font.family: Style.font.family
+                  font.pixelSize: root.pCaption - 1
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.paused = false
+                }
+              }
             }
           }
 
@@ -1132,6 +1528,17 @@ BarWidget {
             spacing: Style.space(4)
 
             FlatBtn {
+              visible: !root.settingsOpen && !root.taskManagerOpen
+              label: strings.t("tasks")
+              onClicked: {
+                root.settingsOpen = false
+                root.taskManagerOpen = true
+                root.pollProcs(true)
+              }
+            }
+
+            FlatBtn {
+              visible: !root.taskManagerOpen
               label: root.settingsOpen ? strings.t("done") : strings.t("settings")
               active: root.settingsOpen
               onClicked: {
@@ -1141,20 +1548,12 @@ BarWidget {
             }
 
             FlatBtn {
-              label: root.taskManagerOpen ? strings.t("back") : strings.t("tasks")
-              active: root.taskManagerOpen
+              visible: root.taskManagerOpen && !root.settingsOpen
+              label: strings.t("back")
+              active: true
               onClicked: {
-                root.settingsOpen = false
-                root.taskManagerOpen = !root.taskManagerOpen
-                if (root.taskManagerOpen) root.pollProcs(true)
-              }
-            }
-
-            FlatBtn {
-              label: strings.t("btop")
-              onClicked: {
-                root.popupOpen = false
-                if (root.bar) root.bar.run("omarchy-launch-tui btop")
+                root.taskManagerOpen = false
+                root.armedPid = ""
               }
             }
           }
@@ -1193,11 +1592,20 @@ BarWidget {
           }
         }
 
-        // SETTINGS VIEW
-        Column {
+        // SETTINGS VIEW (scrollable guard for smaller screens when Advanced is expanded)
+        Flickable {
           visible: root.settingsOpen
           width: parent.width
-          spacing: Style.space(6)
+          height: Math.min(settingsCol.implicitHeight, Style.space(420))
+          contentWidth: width
+          contentHeight: settingsCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: settingsCol
+            width: parent.width
+            spacing: Style.space(6)
 
           Text {
             textFormat: Text.PlainText; renderType: Text.NativeRendering
@@ -1215,8 +1623,15 @@ BarWidget {
             CheckOption { label: strings.t("temp"); checked: root.showTemp; onToggled: root.setPref("showTemp", !root.showTemp, true) }
             CheckOption { label: strings.t("mem"); checked: root.showMem; onToggled: root.setPref("showMem", !root.showMem, true) }
             CheckOption { label: strings.t("gpu"); checked: root.showGpu; onToggled: root.setPref("showGpu", !root.showGpu, true) }
-            CheckOption { label: strings.t("down"); checked: root.showDn; onToggled: root.setPref("showDn", !root.showDn, true) }
-            CheckOption { label: strings.t("up"); checked: root.showUp; onToggled: root.setPref("showUp", !root.showUp, true) }
+            CheckOption {
+              label: strings.t("network")
+              checked: root.showDn || root.showUp
+              onToggled: {
+                var next = !(root.showDn || root.showUp)
+                root.setPref("showDn", next, true)
+                root.setPref("showUp", next, true)
+              }
+            }
           }
 
           Text {
@@ -1248,126 +1663,153 @@ BarWidget {
             font.pixelSize: root.pCaption
           }
 
-          // Display segmented controls
+          // Compact single-button toggles & cycle pills
           Row {
             width: parent.width
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optTemp"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segT.implicitWidth); height: 1 }
-            Row {
-              id: segT; spacing: -1
-              FlatBtn { label: "°C"; active: !root.useFahrenheit; onClicked: root.setPref("tempUnit", "C", false) }
-              FlatBtn { label: "°F"; active: root.useFahrenheit; onClicked: root.setPref("tempUnit", "F", false) }
+            Item { width: Math.max(0, parent.width - x - pillT.implicitWidth); height: 1 }
+            FlatBtn {
+              id: pillT
+              label: root.useFahrenheit ? "°F" : "°C"
+              onClicked: root.setPref("tempUnit", root.useFahrenheit ? "C" : "F", false)
             }
           }
 
           Row {
             width: parent.width
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optNetUnits"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segN.implicitWidth); height: 1 }
-            Row {
-              id: segN; spacing: -1
-              FlatBtn { label: strings.t("optBytes"); active: !root.netBits; onClicked: root.setPref("netBits", false, true) }
-              FlatBtn { label: strings.t("optBits"); active: root.netBits; onClicked: root.setPref("netBits", true, true) }
-            }
-          }
-
-          Row {
-            width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optRefresh"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segR.implicitWidth); height: 1 }
-            Row {
-              id: segR; spacing: -1
-              FlatBtn { label: "0.5s"; active: root.pollMs === 500; onClicked: root.setPref("pollMs", 500, true) }
-              FlatBtn { label: "1s"; active: root.pollMs === 1000; onClicked: root.setPref("pollMs", 1000, true) }
-              FlatBtn { label: "2s"; active: root.pollMs === 2000; onClicked: root.setPref("pollMs", 2000, true) }
-              FlatBtn { label: "5s"; active: root.pollMs === 5000; onClicked: root.setPref("pollMs", 5000, true) }
+            Item { width: Math.max(0, parent.width - x - pillN.implicitWidth); height: 1 }
+            FlatBtn {
+              id: pillN
+              label: root.netBits ? strings.t("optBits") : strings.t("optBytes")
+              onClicked: root.setPref("netBits", !root.netBits, true)
             }
           }
 
           Row {
             width: parent.width
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optProcsShown"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segP.implicitWidth); height: 1 }
-            Row {
-              id: segP; spacing: -1
-              FlatBtn { label: "3"; active: root.procCount === 3; onClicked: root.setPref("procCount", 3, true) }
-              FlatBtn { label: "5"; active: root.procCount === 5; onClicked: root.setPref("procCount", 5, true) }
-              FlatBtn { label: "8"; active: root.procCount === 8; onClicked: root.setPref("procCount", 8, true) }
-            }
-          }
-
-          Row {
-            width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optDefaultList"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segD.implicitWidth); height: 1 }
-            Row {
-              id: segD; spacing: -1
-              FlatBtn { label: strings.t("cpu"); active: root.defaultTab === "cpu"; onClicked: root.setPref("defaultTab", "cpu", false) }
-              FlatBtn { label: strings.t("mem"); active: root.defaultTab === "ram"; onClicked: root.setPref("defaultTab", "ram", false) }
+            Item { width: Math.max(0, parent.width - x - pillP.implicitWidth); height: 1 }
+            FlatBtn {
+              id: pillP
+              label: String(root.procCount)
+              onClicked: root.cycleProcCount()
             }
           }
 
           Row {
             width: parent.width
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optDensity"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segDen.implicitWidth); height: 1 }
-            Row {
-              id: segDen; spacing: -1
-              FlatBtn { label: strings.t("optComfortable"); active: !root.compactMode; onClicked: root.setPref("compact", false, true) }
-              FlatBtn { label: strings.t("optCompact"); active: root.compactMode; onClicked: root.setPref("compact", true, true) }
-            }
-          }
-
-          Row {
-            width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optPopupPos"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - segPos.implicitWidth); height: 1 }
-            Row {
-              id: segPos; spacing: -1
-              FlatBtn { label: strings.t("optAnchor"); active: root.popupPos === "anchor"; onClicked: root.setPref("popupPos", "anchor", false) }
-              FlatBtn { label: strings.t("optCenter"); active: root.popupPos === "center"; onClicked: root.setPref("popupPos", "center", false) }
-            }
-          }
-
-          Row {
-            width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optAccent"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - swatches.implicitWidth); height: 1 }
-            Row {
-              id: swatches
-              spacing: Style.space(6)
-              Repeater {
-                model: root.accentSwatches
-                delegate: Rectangle {
-                  width: Style.space(18)
-                  height: Style.space(18)
-                  color: modelData
-                  border.width: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? 2 : 1
-                  border.color: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? root.cInk : root.cLine
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.setPref("accentColor", modelData, false)
-                  }
-                }
-              }
+            Item { width: Math.max(0, parent.width - x - pillDen.implicitWidth); height: 1 }
+            FlatBtn {
+              id: pillDen
+              label: root.compactMode ? strings.t("optCompact") : strings.t("optComfortable")
+              onClicked: root.setPref("compact", !root.compactMode, true)
             }
           }
 
           Rectangle { width: parent.width; height: 1; color: root.cLine }
 
-          Text {
-            textFormat: Text.PlainText; renderType: Text.NativeRendering
-            text: strings.t("alerts")
-            color: root.cMute
-            font.family: Style.font.family
-            font.pixelSize: root.pCaption
+          // Collapsible Advanced section
+          Item {
+            width: parent.width
+            height: Style.space(22)
+
+            Text {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText; renderType: Text.NativeRendering
+              text: strings.t("advanced")
+              color: advArea.containsMouse || root.advancedSettingsOpen ? root.cInk : root.cMute
+              font.family: Style.font.family
+              font.pixelSize: root.pBodySmall
+            }
+
+            Text {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText; renderType: Text.NativeRendering
+              text: root.advancedSettingsOpen ? "▴" : "▾"
+              color: root.cMute
+              font.family: Style.font.family
+              font.pixelSize: root.pBodySmall
+            }
+
+            MouseArea {
+              id: advArea
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.advancedSettingsOpen = !root.advancedSettingsOpen
+            }
           }
 
-          RangeRow { label: strings.t("warnUsage"); value: root.warnPct; minVal: 40; maxVal: 95; unit: "%"; onAdjusted: function(v) { root.setPref("warnPct", v, true) } }
-          RangeRow { label: strings.t("critUsage"); value: root.critPct; minVal: 50; maxVal: 99; unit: "%"; onAdjusted: function(v) { root.setPref("critPct", v, true) } }
-          RangeRow { label: strings.t("warnTemp"); value: root.tempWarnC; minVal: 50; maxVal: 90; unit: "°C"; onAdjusted: function(v) { root.setPref("tempWarnC", v, true) } }
-          RangeRow { label: strings.t("critTemp"); value: root.tempCritC; minVal: 60; maxVal: 100; unit: "°C"; onAdjusted: function(v) { root.setPref("tempCritC", v, true) } }
+          Column {
+            visible: root.advancedSettingsOpen
+            width: parent.width
+            spacing: Style.space(6)
+
+            Row {
+              width: parent.width
+              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optRefresh"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
+              Item { width: Math.max(0, parent.width - x - pillR.implicitWidth); height: 1 }
+              FlatBtn {
+                id: pillR
+                label: (root.pollMs / 1000) + "s"
+                onClicked: root.cycleRefresh()
+              }
+            }
+
+            Row {
+              width: parent.width
+              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optPopupPos"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
+              Item { width: Math.max(0, parent.width - x - pillPos.implicitWidth); height: 1 }
+              FlatBtn {
+                id: pillPos
+                label: root.popupPos === "center" ? strings.t("optCenter") : strings.t("optAnchor")
+                onClicked: root.setPref("popupPos", root.popupPos === "center" ? "anchor" : "center", false)
+              }
+            }
+
+            Row {
+              width: parent.width
+              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optAccent"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
+              Item { width: Math.max(0, parent.width - x - swatches.implicitWidth); height: 1 }
+              Row {
+                id: swatches
+                spacing: Style.space(6)
+                Repeater {
+                  model: root.accentSwatches
+                  delegate: Rectangle {
+                    width: Style.space(18)
+                    height: Style.space(18)
+                    color: modelData
+                    border.width: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? 2 : 1
+                    border.color: String(root.cAccent).toLowerCase() === modelData.toLowerCase() ? root.cInk : root.cLine
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.setPref("accentColor", modelData, false)
+                    }
+                  }
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText; renderType: Text.NativeRendering
+              text: strings.t("alerts")
+              color: root.cMute
+              font.family: Style.font.family
+              font.pixelSize: root.pCaption
+              topPadding: Style.space(4)
+            }
+
+            RangeRow { label: strings.t("warnUsage"); value: root.warnPct; minVal: 40; maxVal: Math.max(41, root.critPct - 1); unit: "%"; onAdjusted: function(v) { root.setPref("warnPct", v, true) } }
+            RangeRow { label: strings.t("critUsage"); value: root.critPct; minVal: Math.min(98, root.warnPct + 1); maxVal: 99; unit: "%"; onAdjusted: function(v) { root.setPref("critPct", v, true) } }
+            RangeRow { label: strings.t("warnTemp"); value: root.tempWarnC; displayText: root.formatTemp(root.tempWarnC, true); minVal: 50; maxVal: Math.max(51, root.tempCritC - 1); unit: "°C"; onAdjusted: function(v) { root.setPref("tempWarnC", v, true) } }
+            RangeRow { label: strings.t("critTemp"); value: root.tempCritC; displayText: root.formatTemp(root.tempCritC, true); minVal: Math.min(99, root.tempWarnC + 1); maxVal: 100; unit: "°C"; onAdjusted: function(v) { root.setPref("tempCritC", v, true) } }
+          }
 
           Rectangle { width: parent.width; height: 1; color: root.cLine }
 
@@ -1377,6 +1819,7 @@ BarWidget {
             Item { width: Math.max(0, parent.width - x - resetBtn.implicitWidth); height: 1 }
             FlatBtn { id: resetBtn; label: strings.t("resetDefaults"); onClicked: root.resetDefaults() }
           }
+          }
         }
 
         // Kill feedback banner
@@ -1384,7 +1827,7 @@ BarWidget {
           visible: !root.settingsOpen && root.killStatusMsg !== ""
           width: parent.width
           implicitHeight: killStatusLbl.implicitHeight + Style.space(8)
-          radius: 3
+          radius: 2
           color: Util.alpha(root.killStatusError ? root.cBad : root.cOk, 0.14)
           border.width: 1
           border.color: Util.alpha(root.killStatusError ? root.cBad : root.cOk, 0.45)
@@ -1415,7 +1858,7 @@ BarWidget {
           Rectangle {
             width: parent.width
             height: Style.space(28)
-            radius: 3
+            radius: 2
             color: Util.alpha(root.cInk, 0.04)
             border.width: 1
             border.color: taskSearchInput.activeFocus ? root.cAccent : root.cLine
@@ -1480,7 +1923,7 @@ BarWidget {
             }
           }
 
-          // Sort & count row
+          // Info row + clickable table column headers (replaces 5 toolbar buttons)
           Row {
             id: taskSortRow
             width: parent.width
@@ -1495,21 +1938,56 @@ BarWidget {
               anchors.verticalCenter: parent.verticalCenter
             }
 
-            Item { width: Math.max(0, parent.width - x - taskSortBtns.implicitWidth); height: 1 }
+            Item { width: Math.max(0, parent.width - x - btopLink.implicitWidth); height: 1 }
 
-            Row {
-              id: taskSortBtns
-              spacing: Style.space(4)
-              FlatBtn {
-                label: root.paused ? strings.t("resume") : strings.t("pause")
-                active: root.paused
-                onClicked: root.paused = !root.paused
+            Text {
+              id: btopLink
+              textFormat: Text.PlainText; renderType: Text.NativeRendering
+              text: strings.t("btop") + " ↗"
+              color: btopLinkArea.containsMouse ? root.cAccent : root.cMute
+              font.family: Style.font.family
+              font.pixelSize: root.pCaption
+              anchors.verticalCenter: parent.verticalCenter
+
+              MouseArea {
+                id: btopLinkArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.popupOpen = false
+                  if (root.bar) root.bar.run("omarchy-launch-tui btop")
+                }
               }
-              FlatBtn { label: strings.t("cpu"); active: root.taskSort === "cpu"; onClicked: root.taskSort = "cpu" }
-              FlatBtn { label: strings.t("mem"); active: root.taskSort === "mem"; onClicked: root.taskSort = "mem" }
-              FlatBtn { label: strings.t("pidLabel"); active: root.taskSort === "pid"; onClicked: root.taskSort = "pid" }
-              FlatBtn { label: strings.t("nameLabel"); active: root.taskSort === "name"; onClicked: root.taskSort = "name" }
             }
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            ColHeaderBtn {
+              width: parent.width - Style.space(44) - Style.space(44) - Style.space(44) - Style.space(18)
+              label: strings.t("colName")
+              sortKey: "name"
+              align: Text.AlignLeft
+            }
+
+            ColHeaderBtn {
+              width: Style.space(44)
+              label: strings.t("colCpu")
+              sortKey: "cpu"
+              align: Text.AlignRight
+            }
+
+            ColHeaderBtn {
+              width: Style.space(44)
+              label: strings.t("colMem")
+              sortKey: "mem"
+              align: Text.AlignRight
+            }
+
+            Item { width: Style.space(44); height: 1 }
           }
 
           Rectangle { width: parent.width; height: 1; color: root.cLine }
@@ -1523,7 +2001,18 @@ BarWidget {
             boundsBehavior: Flickable.StopAtBounds
             model: taskSortRow.tasksModel
 
+            Text {
+              anchors.centerIn: parent
+              visible: taskSortRow.tasksModel.length === 0
+              textFormat: Text.PlainText; renderType: Text.NativeRendering
+              text: strings.t("noMatchingProcs")
+              color: root.cMute
+              font.family: Style.font.family
+              font.pixelSize: root.pBodySmall
+            }
+
             delegate: Column {
+              id: taskDel
               width: taskListView.width
 
               Rectangle {
@@ -1533,118 +2022,97 @@ BarWidget {
                 color: root.cLine
               }
 
-              Row {
+              Item {
                 width: parent.width
                 height: Style.space(26)
-                spacing: Style.space(6)
-                readonly property bool isArmed: root.armedPid === modelData.pid
-                readonly property int btnWidth: isArmed ? Style.space(48) : Style.space(22)
+
+                HoverHandler { id: tmHover }
+
+                // Subtle proportional background fill for active sort metric
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  readonly property real metricVal: root.taskSort === "mem" ? modelData.mem : modelData.cpu
+                  readonly property real scaleFactor: root.taskSort === "mem" ? 0.05 : 0.01
+                  width: parent.width * Math.max(0, Math.min(1, metricVal * scaleFactor))
+                  color: Util.alpha(root.taskSort === "mem" ? root.cCool : root.cAccent, 0.07)
+                  visible: root.taskSort === "cpu" || root.taskSort === "mem"
+                }
+
+                // Row hover highlight tying process name to revealed kill button
+                Rectangle {
+                  anchors.fill: parent
+                  radius: 2
+                  color: tmHover.hovered ? Util.alpha(root.cInk, 0.045) : "transparent"
+                }
 
                 Row {
-                  width: parent.width - Style.space(44) - Style.space(44) - parent.btnWidth - Style.space(18)
+                  anchors.fill: parent
                   spacing: Style.space(6)
-                  clip: true
-                  anchors.verticalCenter: parent.verticalCenter
 
-                  Text {
-                    width: Math.min(implicitWidth, parent.width - Style.space(46))
-                    textFormat: Text.PlainText; renderType: Text.NativeRendering
-                    text: modelData.name
-                    color: root.cInk
-                    font.family: Style.font.family
-                    font.pixelSize: root.pBodySmall
-                    elide: Text.ElideRight
-                  }
+                  Row {
+                    width: parent.width - Style.space(44) - Style.space(44) - Style.space(44) - Style.space(18)
+                    spacing: Style.space(6)
+                    clip: true
+                    anchors.verticalCenter: parent.verticalCenter
 
-                  Text {
-                    textFormat: Text.PlainText; renderType: Text.NativeRendering
-                    text: modelData.pid
-                    color: root.cMute
-                    font.family: Style.font.family
-                    font.pixelSize: root.pCaption
-                    anchors.baseline: parent.children[0].baseline
-                  }
-                }
-
-                Text {
-                  width: Style.space(44)
-                  horizontalAlignment: Text.AlignRight
-                  textFormat: Text.PlainText; renderType: Text.NativeRendering
-                  text: Commons.I18n.formatNumber(modelData.cpu, 1) + "%"
-                  color: root.taskSort === "cpu" ? root.cInk : root.cMute
-                  font.family: Style.font.family
-                  font.pixelSize: root.pBodySmall
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                  width: Style.space(44)
-                  horizontalAlignment: Text.AlignRight
-                  textFormat: Text.PlainText; renderType: Text.NativeRendering
-                  text: Commons.I18n.formatNumber(modelData.mem, 1) + "%"
-                  color: root.taskSort === "mem" ? root.cInk : root.cMute
-                  font.family: Style.font.family
-                  font.pixelSize: root.pBodySmall
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Row {
-                  spacing: Style.space(4)
-                  anchors.verticalCenter: parent.verticalCenter
-
-                  Rectangle {
-                    visible: parent.parent.isArmed
-                    width: Style.space(22)
-                    height: Style.space(22)
-                    radius: 2
-                    color: tmForceArea.containsMouse ? root.cBad : Util.alpha(root.cBad, 0.2)
-                    border.width: 1
-                    border.color: root.cBad
-
-                    Text {
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText; renderType: Text.NativeRendering
-                      text: "-9"
-                      color: tmForceArea.containsMouse ? "#ffffff" : root.cBad
-                      font.family: Style.font.family
-                      font.pixelSize: root.pCaption
+                    AppIcon {
+                      procName: modelData.name
+                      anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    MouseArea {
-                      id: tmForceArea
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.armOrKill(modelData.pid, modelData.name, true)
-                    }
-                  }
-
-                  Rectangle {
-                    width: Style.space(22)
-                    height: Style.space(22)
-                    radius: 2
-                    color: parent.parent.isArmed ? root.cBad : "transparent"
-                    border.width: 1
-                    border.color: parent.parent.isArmed ? root.cBad : (tmKillArea.containsMouse ? root.cBad : root.cLine)
-
                     Text {
-                      anchors.centerIn: parent
+                      width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
                       textFormat: Text.PlainText; renderType: Text.NativeRendering
-                      text: parent.parent.parent.isArmed ? "✓" : "×"
-                      color: parent.parent.parent.isArmed ? "#ffffff" : (tmKillArea.containsMouse ? root.cBad : root.cMute)
+                      text: modelData.name
+                      color: root.cInk
                       font.family: Style.font.family
                       font.pixelSize: root.pBodySmall
+                      elide: Text.ElideRight
+                      anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    MouseArea {
-                      id: tmKillArea
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: function(mouse) {
-                        root.armOrKill(modelData.pid, modelData.name, (mouse.modifiers & Qt.ShiftModifier) !== 0)
-                      }
+                    Text {
+                      textFormat: Text.PlainText; renderType: Text.NativeRendering
+                      text: modelData.pid
+                      color: root.cMute
+                      font.family: Style.font.family
+                      font.pixelSize: root.pCaption
+                      font.features: ({ "tnum": 1 })
+                      anchors.verticalCenter: parent.verticalCenter
                     }
+                  }
+
+                  Text {
+                    width: Style.space(44)
+                    horizontalAlignment: Text.AlignRight
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: Commons.I18n.formatNumber(modelData.cpu, 1) + "%"
+                    color: modelData.cpu >= 50 ? root.cBad : (modelData.cpu >= 20 ? root.cWarn : (root.taskSort === "cpu" ? root.cInk : root.cMute))
+                    font.family: Style.font.family
+                    font.pixelSize: root.pBodySmall
+                    font.features: ({ "tnum": 1 })
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Text {
+                    width: Style.space(44)
+                    horizontalAlignment: Text.AlignRight
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: Commons.I18n.formatNumber(modelData.mem, 1) + "%"
+                    color: modelData.mem >= 15 ? root.cBad : (modelData.mem >= 8 ? root.cWarn : (root.taskSort === "mem" ? root.cInk : root.cMute))
+                    font.family: Style.font.family
+                    font.pixelSize: root.pBodySmall
+                    font.features: ({ "tnum": 1 })
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  KillButton {
+                    pid: modelData.pid
+                    name: modelData.name
+                    rowHovered: tmHover.hovered
+                    anchors.verticalCenter: parent.verticalCenter
                   }
                 }
               }
@@ -1680,11 +2148,29 @@ BarWidget {
                 width: parent.width
                 spacing: 1
 
-                // CPU Block
+                // CPU Block (clickable to switch process list)
                 Rectangle {
                   width: Math.floor((parent.width - 1) / 2)
                   height: Math.max(cpuBlkCol.implicitHeight, memBlkCol.implicitHeight) + (root.compactMode ? Style.space(10) : Style.space(16))
-                  color: root.cPanel
+                  color: cpuCardArea.containsMouse ? Util.alpha(root.cInk, 0.05) : root.cPanel
+
+                  Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    color: root.showProcs && root.procTab === "cpu" ? root.cAccent : (cpuCardArea.containsMouse ? Util.alpha(root.cAccent, 0.4) : "transparent")
+                  }
+
+                  MouseArea {
+                    id: cpuCardArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: if (root.bar) root.bar.showTooltip(parent, strings.t("clickToSortHint"))
+                    onExited: if (root.bar) root.bar.hideTooltip(parent)
+                    onClicked: root.setProcTab("cpu")
+                  }
 
                   Column {
                     id: cpuBlkCol
@@ -1698,9 +2184,9 @@ BarWidget {
 
                     Row {
                       width: parent.width
-                      Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("cpu"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: cpuValTxt.baseline }
+                      Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("cpu"); color: root.showProcs && root.procTab === "cpu" ? root.cAccent : root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: cpuValTxt.baseline }
                       Item { width: Math.max(0, parent.width - x - cpuValTxt.implicitWidth); height: 1 }
-                      Text { id: cpuValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.cpuPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true }
+                      Text { id: cpuValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.cpuPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true; font.features: ({ "tnum": 1 }) }
                     }
 
                     Sparkline {
@@ -1750,11 +2236,29 @@ BarWidget {
                   }
                 }
 
-                // Memory Block
+                // Memory Block (clickable to switch process list)
                 Rectangle {
                   width: parent.width - Math.floor((parent.width - 1) / 2) - 1
                   height: Math.max(cpuBlkCol.implicitHeight, memBlkCol.implicitHeight) + (root.compactMode ? Style.space(10) : Style.space(16))
-                  color: root.cPanel
+                  color: memCardArea.containsMouse ? Util.alpha(root.cInk, 0.05) : root.cPanel
+
+                  Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    color: root.showProcs && root.procTab === "ram" ? root.cAccent : (memCardArea.containsMouse ? Util.alpha(root.cAccent, 0.4) : "transparent")
+                  }
+
+                  MouseArea {
+                    id: memCardArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: if (root.bar) root.bar.showTooltip(parent, strings.t("clickToSortHint"))
+                    onExited: if (root.bar) root.bar.hideTooltip(parent)
+                    onClicked: root.setProcTab("ram")
+                  }
 
                   Column {
                     id: memBlkCol
@@ -1769,9 +2273,9 @@ BarWidget {
                     Row {
                       id: memHeaderRow
                       width: parent.width
-                      Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("mem"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: memValTxt.baseline }
+                      Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("mem"); color: root.showProcs && root.procTab === "ram" ? root.cAccent : root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: memValTxt.baseline }
                       Item { width: Math.max(0, parent.width - x - memValTxt.implicitWidth); height: 1 }
-                      Text { id: memValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.memPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true }
+                      Text { id: memValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.memPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true; font.features: ({ "tnum": 1 }) }
                     }
 
                     Sparkline {
@@ -1821,15 +2325,31 @@ BarWidget {
                       width: parent.width
                       Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("gpu"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: gpuValTxt.baseline }
                       Item { width: Math.max(0, parent.width - x - gpuValTxt.implicitWidth); height: 1 }
-                      Text { id: gpuValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.gpuAvailable ? (Commons.I18n.formatNumber(root.gpuPercent, 0) + "%") : strings.t("unavailable"); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true }
+                      Text { id: gpuValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.gpuAvailable ? (Commons.I18n.formatNumber(root.gpuPercent, 0) + "%") : strings.t("unavailable"); color: root.gpuAvailable ? root.cInk : root.cMute; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true; font.features: ({ "tnum": 1 }) }
                     }
 
-                    Sparkline {
+                    Item {
                       width: parent.width
                       height: Style.space(26)
-                      values: root.gpuHistory
-                      strokeColor: root.levelColor(root.gpuPercent)
-                      maxValue: 100
+
+                      Sparkline {
+                        anchors.fill: parent
+                        visible: root.gpuAvailable
+                        values: root.gpuHistory
+                        strokeColor: root.levelColor(root.gpuPercent)
+                        maxValue: 100
+                      }
+
+                      Text {
+                        anchors.centerIn: parent
+                        visible: !root.gpuAvailable
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: strings.t("noGpuSensor")
+                        color: root.cMute
+                        opacity: 0.72
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption
+                      }
                     }
 
                     Text {
@@ -1866,7 +2386,7 @@ BarWidget {
                       width: parent.width
                       Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("disk"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.baseline: dskValTxt.baseline }
                       Item { width: Math.max(0, parent.width - x - dskValTxt.implicitWidth); height: 1 }
-                      Text { id: dskValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.diskPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true }
+                      Text { id: dskValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: Commons.I18n.formatNumber(root.diskPercent, 0) + "%"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle + 1; font.bold: true; font.features: ({ "tnum": 1 }) }
                     }
 
                     Item {
@@ -1883,6 +2403,9 @@ BarWidget {
                           width: parent.width * Math.max(0, Math.min(1, root.diskPercent / 100.0))
                           height: parent.height
                           color: root.levelColor(root.diskPercent)
+                          Behavior on width {
+                            NumberAnimation { duration: Style.duration(300); easing.type: Easing.OutCubic }
+                          }
                         }
                       }
                     }
@@ -1902,7 +2425,7 @@ BarWidget {
             }
           }
 
-          // Temperatures & Fan Strip
+          // Sensors Strip (NVMe & Fan — CPU/GPU temps live in their cards; click to toggle °C/°F)
           Column {
             visible: root.showTemps
             width: parent.width
@@ -1910,40 +2433,42 @@ BarWidget {
 
             Rectangle { width: parent.width; height: 1; color: root.cLine }
 
-            Row {
+            Item {
               width: parent.width
+              height: sensorRow.implicitHeight
 
               Row {
-                width: parent.width / 4
-                spacing: Style.space(5)
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.formatTemp(root.cpuTempC, false); color: root.tempColor(root.cpuTempC); font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true }
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("cpu"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+                id: sensorRow
+                width: parent.width
+
+                Row {
+                  width: parent.width / 2
+                  spacing: Style.space(6)
+                  Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.nvmeTempC > 0 ? root.formatTemp(root.nvmeTempC, true) : strings.t("unavailable"); color: root.nvmeTempC > 0 ? root.tempColor(root.nvmeTempC) : root.cMute; font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true; font.features: ({ "tnum": 1 }) }
+                  Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("nvme"); color: sensorArea.containsMouse ? root.cInk : root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; anchors.baseline: parent.children[0].baseline }
+                }
+
+                Row {
+                  width: parent.width / 2
+                  spacing: Style.space(6)
+                  Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.fanRpm > 0 ? Commons.I18n.formatNumber(root.fanRpm, 0) : strings.t("unavailable"); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true; font.features: ({ "tnum": 1 }) }
+                  Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("fanRpm"); color: sensorArea.containsMouse ? root.cInk : root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; anchors.baseline: parent.children[0].baseline }
+                }
               }
 
-              Row {
-                width: parent.width / 4
-                spacing: Style.space(5)
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.gpuTempC > 0 ? root.formatTemp(root.gpuTempC, false) : strings.t("unavailable"); color: root.gpuTempC > 0 ? root.tempColor(root.gpuTempC) : root.cMute; font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true }
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("gpu"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
-              }
-
-              Row {
-                width: parent.width / 4
-                spacing: Style.space(5)
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.nvmeTempC > 0 ? root.formatTemp(root.nvmeTempC, false) : strings.t("unavailable"); color: root.nvmeTempC > 0 ? root.tempColor(root.nvmeTempC) : root.cMute; font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true }
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("nvme"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
-              }
-
-              Row {
-                width: parent.width / 4
-                spacing: Style.space(5)
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.fanRpm > 0 ? Commons.I18n.formatNumber(root.fanRpm, 0) : strings.t("unavailable"); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pBody; font.bold: true }
-                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("fanRpm"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+              MouseArea {
+                id: sensorArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: if (root.bar) root.bar.showTooltip(parent, strings.t("toggleUnitHint"))
+                onExited: if (root.bar) root.bar.hideTooltip(parent)
+                onClicked: root.setPref("tempUnit", root.useFahrenheit ? "C" : "F", false)
               }
             }
           }
 
-          // Network Section
+          // Network Section (click header to toggle Bytes/Bits)
           Column {
             visible: root.showNet
             width: parent.width
@@ -1951,10 +2476,26 @@ BarWidget {
 
             Rectangle { width: parent.width; height: 1; color: root.cLine }
 
-            Row {
+            Item {
               width: parent.width
-              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("network") + " · " + root.netIface + (root.localIp !== "-" ? (" · " + root.localIp) : ""); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; elide: Text.ElideRight; width: parent.width - netTotals.implicitWidth - Style.space(8) }
-              Text { id: netTotals; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "↓ " + root.formatBytes(root.totalRxBytes) + " ↑ " + root.formatBytes(root.totalTxBytes); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+              height: netHdrRow.implicitHeight
+
+              Row {
+                id: netHdrRow
+                width: parent.width
+                Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("network") + " · " + root.netIface + (root.localIp !== "-" ? (" · " + root.localIp) : ""); color: netUnitArea.containsMouse ? root.cInk : root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; elide: Text.ElideRight; width: parent.width - netTotals.implicitWidth - Style.space(8) }
+                Text { id: netTotals; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "↓ " + root.formatBytes(root.totalRxBytes) + " ↑ " + root.formatBytes(root.totalTxBytes); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+              }
+
+              MouseArea {
+                id: netUnitArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: if (root.bar) root.bar.showTooltip(parent, strings.t("toggleUnitHint"))
+                onExited: if (root.bar) root.bar.hideTooltip(parent)
+                onClicked: root.setPref("netBits", !root.netBits, true)
+              }
             }
 
             Row {
@@ -1964,12 +2505,13 @@ BarWidget {
               Column {
                 width: (parent.width - Style.space(16)) / 2
                 spacing: Style.space(3)
+                readonly property real peakRx: root.maxHist(root.dnHistory, 1024)
 
                 Row {
                   width: parent.width
                   Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "↓ " + strings.t("down"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; anchors.baseline: dnValTxt.baseline }
                   Item { width: Math.max(0, parent.width - x - dnValTxt.implicitWidth); height: 1 }
-                  Text { id: dnValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.formatFullRate(root.rxBytesPerSec); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle; font.bold: true }
+                  Text { id: dnValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.formatFullRate(root.rxBytesPerSec); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle; font.bold: true; font.features: ({ "tnum": 1 }) }
                 }
 
                 Sparkline {
@@ -1977,19 +2519,32 @@ BarWidget {
                   height: Style.space(18)
                   values: root.dnHistory
                   strokeColor: root.cOk
-                  maxValue: root.maxHist(root.dnHistory, 1024)
+                  maxValue: parent.peakRx
+                }
+
+                Text {
+                  width: parent.width
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText; renderType: Text.NativeRendering
+                  text: strings.t("peakLabel").arg(root.formatCompactRate(parent.peakRx))
+                  color: root.cMute
+                  opacity: 0.8
+                  font.family: Style.font.family
+                  font.pixelSize: root.pCaption - 1
+                  font.features: ({ "tnum": 1 })
                 }
               }
 
               Column {
                 width: (parent.width - Style.space(16)) / 2
                 spacing: Style.space(3)
+                readonly property real peakTx: root.maxHist(root.upHistory, 512)
 
                 Row {
                   width: parent.width
                   Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "↑ " + strings.t("up"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; anchors.baseline: upValTxt.baseline }
                   Item { width: Math.max(0, parent.width - x - upValTxt.implicitWidth); height: 1 }
-                  Text { id: upValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.formatFullRate(root.txBytesPerSec); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle; font.bold: true }
+                  Text { id: upValTxt; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.formatFullRate(root.txBytesPerSec); color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pSubtitle; font.bold: true; font.features: ({ "tnum": 1 }) }
                 }
 
                 Sparkline {
@@ -1997,13 +2552,25 @@ BarWidget {
                   height: Style.space(18)
                   values: root.upHistory
                   strokeColor: root.cBad
-                  maxValue: root.maxHist(root.upHistory, 512)
+                  maxValue: parent.peakTx
+                }
+
+                Text {
+                  width: parent.width
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText; renderType: Text.NativeRendering
+                  text: strings.t("peakLabel").arg(root.formatCompactRate(parent.peakTx))
+                  color: root.cMute
+                  opacity: 0.8
+                  font.family: Style.font.family
+                  font.pixelSize: root.pCaption - 1
+                  font.features: ({ "tnum": 1 })
                 }
               }
             }
           }
 
-          // Processes Section
+          // Processes Section (click CPU/Memory cards above to switch list)
           Column {
             visible: root.showProcs
             width: parent.width
@@ -2013,13 +2580,13 @@ BarWidget {
 
             Row {
               width: parent.width
-              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("processes"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption; anchors.verticalCenter: parent.verticalCenter }
-              Item { width: Math.max(0, parent.width - x - procTabs.implicitWidth); height: 1 }
-              Row {
-                id: procTabs
-                spacing: Style.space(4)
-                FlatBtn { label: strings.t("cpu"); active: root.procTab === "cpu"; onClicked: root.procTab = "cpu" }
-                FlatBtn { label: strings.t("mem"); active: root.procTab === "ram"; onClicked: root.procTab = "ram" }
+              Text {
+                textFormat: Text.PlainText; renderType: Text.NativeRendering
+                text: strings.t("processes") + " · " + (root.procTab === "cpu" ? strings.t("cpu") : strings.t("mem"))
+                color: root.cMute
+                font.family: Style.font.family
+                font.pixelSize: root.pCaption
+                anchors.verticalCenter: parent.verticalCenter
               }
             }
 
@@ -2038,122 +2605,90 @@ BarWidget {
                     color: root.cLine
                   }
 
-                  Row {
+                  Item {
                     width: parent.width
                     height: Style.space(26)
-                    spacing: Style.space(8)
-                    readonly property bool isArmed: root.armedPid === modelData.pid
-                    readonly property int btnWidth: isArmed ? Style.space(48) : Style.space(22)
+
+                    HoverHandler { id: mpHover }
+
+                    // Row hover highlight tying process name to revealed kill button
+                    Rectangle {
+                      anchors.fill: parent
+                      radius: 2
+                      color: mpHover.hovered ? Util.alpha(root.cInk, 0.045) : "transparent"
+                    }
 
                     Row {
-                      width: parent.width - Style.space(70) - Style.space(44) - parent.btnWidth - Style.space(24)
-                      spacing: Style.space(6)
-                      clip: true
-                      anchors.verticalCenter: parent.verticalCenter
+                      anchors.fill: parent
+                      spacing: Style.space(8)
+
+                      Row {
+                        width: parent.width - Style.space(62) - Style.space(44) - Style.space(44) - Style.space(24)
+                        spacing: Style.space(6)
+                        clip: true
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        AppIcon {
+                          procName: modelData.name
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Text {
+                          width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
+                          textFormat: Text.PlainText; renderType: Text.NativeRendering
+                          text: modelData.name
+                          color: root.cInk
+                          font.family: Style.font.family
+                          font.pixelSize: root.pBodySmall
+                          elide: Text.ElideRight
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Text {
+                          textFormat: Text.PlainText; renderType: Text.NativeRendering
+                          text: modelData.pid
+                          color: root.cMute
+                          font.family: Style.font.family
+                          font.pixelSize: root.pCaption
+                          font.features: ({ "tnum": 1 })
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                      }
+
+                      Rectangle {
+                        width: Style.space(62)
+                        height: Style.space(6)
+                        color: root.cLine
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Rectangle {
+                          property real pct: root.procTab === "cpu" ? modelData.cpu : modelData.mem
+                          width: Math.max(1, parent.width * Math.min(1, pct * (root.procTab === "cpu" ? 0.012 : 0.05)))
+                          height: parent.height
+                          color: root.cAccent
+                          Behavior on width {
+                            NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
+                          }
+                        }
+                      }
 
                       Text {
-                        width: Math.min(implicitWidth, parent.width - Style.space(46))
+                        width: Style.space(44)
+                        horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText; renderType: Text.NativeRendering
-                        text: modelData.name
+                        text: Commons.I18n.formatNumber(root.procTab === "cpu" ? modelData.cpu : modelData.mem, 1) + "%"
                         color: root.cInk
                         font.family: Style.font.family
                         font.pixelSize: root.pBodySmall
-                        elide: Text.ElideRight
+                        font.features: ({ "tnum": 1 })
+                        anchors.verticalCenter: parent.verticalCenter
                       }
 
-                      Text {
-                        textFormat: Text.PlainText; renderType: Text.NativeRendering
-                        text: modelData.pid
-                        color: root.cMute
-                        font.family: Style.font.family
-                        font.pixelSize: root.pCaption
-                        anchors.baseline: parent.children[0].baseline
-                      }
-                    }
-
-                    Rectangle {
-                      width: Style.space(70)
-                      height: Style.space(6)
-                      color: root.cLine
-                      anchors.verticalCenter: parent.verticalCenter
-
-                      Rectangle {
-                        property real pct: root.procTab === "cpu" ? modelData.cpu : modelData.mem
-                        width: Math.max(1, parent.width * Math.min(1, pct * (root.procTab === "cpu" ? 0.012 : 0.05)))
-                        height: parent.height
-                        color: root.cAccent
-                      }
-                    }
-
-                    Text {
-                      width: Style.space(44)
-                      horizontalAlignment: Text.AlignRight
-                      textFormat: Text.PlainText; renderType: Text.NativeRendering
-                      text: Commons.I18n.formatNumber(root.procTab === "cpu" ? modelData.cpu : modelData.mem, 1) + "%"
-                      color: root.cInk
-                      font.family: Style.font.family
-                      font.pixelSize: root.pBodySmall
-                      anchors.verticalCenter: parent.verticalCenter
-                    }
-
-                    Row {
-                      spacing: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
-                      readonly property bool isArmed: root.armedPid === modelData.pid
-
-                      Rectangle {
-                        visible: parent.isArmed
-                        width: Style.space(22)
-                        height: Style.space(22)
-                        radius: 2
-                        color: forceKillArea.containsMouse ? root.cBad : Util.alpha(root.cBad, 0.2)
-                        border.width: 1
-                        border.color: root.cBad
-
-                        Text {
-                          anchors.centerIn: parent
-                          textFormat: Text.PlainText; renderType: Text.NativeRendering
-                          text: "-9"
-                          color: forceKillArea.containsMouse ? "#ffffff" : root.cBad
-                          font.family: Style.font.family
-                          font.pixelSize: root.pCaption
-                        }
-
-                        MouseArea {
-                          id: forceKillArea
-                          anchors.fill: parent
-                          hoverEnabled: true
-                          cursorShape: Qt.PointingHandCursor
-                          onClicked: root.armOrKill(modelData.pid, modelData.name, true)
-                        }
-                      }
-
-                      Rectangle {
-                        width: Style.space(22)
-                        height: Style.space(22)
-                        radius: 2
-                        color: parent.isArmed ? root.cBad : "transparent"
-                        border.width: 1
-                        border.color: parent.isArmed ? root.cBad : (killArea.containsMouse ? root.cBad : root.cLine)
-
-                        Text {
-                          anchors.centerIn: parent
-                          textFormat: Text.PlainText; renderType: Text.NativeRendering
-                          text: parent.parent.isArmed ? "✓" : "×"
-                          color: parent.parent.isArmed ? "#ffffff" : (killArea.containsMouse ? root.cBad : root.cMute)
-                          font.family: Style.font.family
-                          font.pixelSize: root.pBodySmall
-                        }
-
-                        MouseArea {
-                          id: killArea
-                          anchors.fill: parent
-                          hoverEnabled: true
-                          cursorShape: Qt.PointingHandCursor
-                          onClicked: function(mouse) {
-                            root.armOrKill(modelData.pid, modelData.name, (mouse.modifiers & Qt.ShiftModifier) !== 0)
-                          }
-                        }
+                      KillButton {
+                        pid: modelData.pid
+                        name: modelData.name
+                        rowHovered: mpHover.hovered
+                        anchors.verticalCenter: parent.verticalCenter
                       }
                     }
                   }
@@ -2163,7 +2698,7 @@ BarWidget {
           }
         }
 
-        // Footer keybinding hints
+        // Contextual footer keybinding hints
         Rectangle { width: parent.width; height: 1; color: root.cLine }
 
         Row {
@@ -2171,15 +2706,37 @@ BarWidget {
           spacing: Style.space(12)
 
           Row {
+            visible: !root.settingsOpen && !root.taskManagerOpen
             spacing: Style.space(4)
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "Tab"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pCaption }
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintTab"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
           }
 
           Row {
+            visible: !root.settingsOpen && !root.taskManagerOpen
             spacing: Style.space(4)
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "T"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pCaption }
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintTasks"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+          }
+
+          Row {
+            visible: !root.settingsOpen
+            spacing: Style.space(4)
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "Space"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pCaption }
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.paused ? strings.t("hintResume") : strings.t("hintSpace"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+          }
+
+          Row {
+            visible: root.taskManagerOpen && !root.settingsOpen
+            spacing: Style.space(4)
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "/"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pCaption }
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintSearch"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+          }
+
+          Row {
+            visible: root.taskManagerOpen && !root.settingsOpen
+            spacing: Style.space(4)
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintForceKill"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
           }
 
           Row {
