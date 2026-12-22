@@ -23,7 +23,6 @@ target_compile_options(hypr-zoom-pan PRIVATE
     -Wextra
     -Wno-unused-parameter
     -fno-gnu-unique
-    -fvisibility=hidden
 )
 
 set_target_properties(hypr-zoom-pan PROPERTIES
