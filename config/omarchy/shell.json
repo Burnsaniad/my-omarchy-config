@@ -1,6 +1,6 @@
 {
   "bar": {
-    "background": "glassy",
+    "background": "opaque",
     "layout": {
       "center": [
         {
@@ -26,6 +26,7 @@
         },
         {
           "accentColor": "#e08a4a",
+          "defaultTab": "cpu",
           "id": "user.system-stats",
           "netBits": false,
           "pollMs": 2000,
@@ -35,7 +36,9 @@
           "showGpu": true,
           "showMem": true,
           "showTemp": true,
-          "showUp": false
+          "showUp": true,
+          "tempUnit": "C",
+          "compact": true
         }
       ],
       "right": [

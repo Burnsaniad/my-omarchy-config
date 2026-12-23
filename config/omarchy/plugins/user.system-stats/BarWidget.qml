@@ -133,7 +133,12 @@ BarWidget {
   property string procTab: "cpu"
   property string armedPid: ""
   property string taskTab: "apps"
+  property string procFilterKind: "all"
+  property bool filterMenuOpen: false
+  property string expandedAppKey: ""
+  property int selectedTaskIdx: -1
   property string taskFilter: ""
+  property string hostName: ""
   property string taskSort: "cpu"
   property bool taskSortAsc: false
   property int _iconEpoch: 0
@@ -143,6 +148,7 @@ BarWidget {
   property string _pendingKillPid: ""
   property string _pendingKillSignal: "TERM"
   property string _pendingKillName: ""
+  property int _pendingKillCount: 0
 
   property int cpuPercent: 0
   property int cpuTempC: 0
@@ -323,8 +329,38 @@ BarWidget {
     if (root.taskTab !== next) {
       root.taskTab = next
       root.armedPid = ""
+      root.expandedAppKey = ""
+      root.filterMenuOpen = false
+      root.selectedTaskIdx = -1
       armTimer.stop()
+      taskListView.contentY = 0
     }
+  }
+
+  function focusAppWindow(addr) {
+    var clean = String(addr || "").trim()
+    if (!/^0x[0-9a-fA-F]+$/.test(clean)) return
+    root.expandedAppKey = ""
+    root.popupOpen = false
+    var cmd = "hyprctl dispatch " + Util.shellQuote("hl.dsp.focus({ window = \"address:" + clean + "\" })")
+      + " >/dev/null 2>&1 || hyprctl dispatch focuswindow " + Util.shellQuote("address:" + clean) + " >/dev/null 2>&1"
+    if (root.bar) {
+      root.bar.run(cmd)
+    } else {
+      Quickshell.execDetached(["sh", "-c", cmd])
+    }
+  }
+
+  function countProcMatches(query) {
+    var q = String(query || "").trim().toLowerCase()
+    if (!q) return 0
+    var list = root.allProcsList || []
+    var c = 0
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]
+      if (String(p.name || "").toLowerCase().indexOf(q) !== -1 || String(p.pid || "").indexOf(q) !== -1) c++
+    }
+    return c
   }
 
   function buildDesktopMetaIndex() {
@@ -485,6 +521,7 @@ BarWidget {
           name: (wmMeta && wmMeta.name) ? wmMeta.name : (directWin.appClass || p.name),
           iconName: (wmMeta && wmMeta.icon) ? wmMeta.icon : (directWin.appClass || p.name),
           isWin: true,
+          winAddress: directWin.address || "",
           isHelper: false
         }
       }
@@ -549,7 +586,9 @@ BarWidget {
           mem: 0,
           count: 0,
           winCount: 0,
+          winAddress: "",
           pids: [],
+          children: [],
           hasWinPid: false,
           mainIsHelper: info.isHelper,
           mainCpu: -1,
@@ -561,8 +600,12 @@ BarWidget {
       g.mem += proc.mem
       g.count += 1
       g.pids.push(proc.pid)
+      g.children.push(proc)
       if (info.isWin) {
         g.winCount += 1
+        if (info.winAddress && (!g.winAddress || proc.cpu > g.mainCpu)) {
+          g.winAddress = info.winAddress
+        }
         if (!g.hasWinPid || proc.cpu > g.mainCpu) {
           g.pid = proc.pid
           g.hasWinPid = true
@@ -583,6 +626,9 @@ BarWidget {
       var gr = groups[gk]
       gr.cpu = Math.round(gr.cpu * 10) / 10
       gr.mem = Math.round(gr.mem * 10) / 10
+      gr.children.sort(function(a, b) {
+        return (b.cpu - a.cpu) || (b.mem - a.mem)
+      })
       out.push(gr)
     }
     out.sort(function(a, b) {
@@ -744,17 +790,42 @@ BarWidget {
     root._pendingKillPid = clean
     root._pendingKillName = String(name || "")
     root._pendingKillSignal = force ? "KILL" : "TERM"
+    root._pendingKillCount = 0
     killProc.command = ["kill", force ? "-9" : "-TERM", clean]
     killProc.running = true
   }
 
-  function armOrKill(pid, name, force) {
+  function executeKillGroup(pids, name, force) {
+    var cleanList = []
+    var arr = pids || []
+    for (var i = 0; i < arr.length; i++) {
+      var p = String(arr[i] || "").trim()
+      if (/^\d+$/.test(p) && p !== "1") cleanList.push(p)
+    }
+    if (cleanList.length === 0) {
+      showKillStatus(strings.t("killRefusedPid1"), true)
+      return
+    }
+    if (killProc.running) return
+    root._pendingKillPid = cleanList[0]
+    root._pendingKillName = String(name || "")
+    root._pendingKillSignal = force ? "KILL" : "TERM"
+    root._pendingKillCount = cleanList.length
+    killProc.command = ["kill", force ? "-9" : "-TERM"].concat(cleanList)
+    killProc.running = true
+  }
+
+  function armOrKill(pid, name, force, groupPids) {
     var clean = String(pid || "").trim()
     if (!/^\d+$/.test(clean)) return
     if (force) {
       armedPid = ""
       armTimer.stop()
-      executeKill(clean, name, true)
+      if (groupPids && groupPids.length > 1) {
+        executeKillGroup(groupPids, name, true)
+      } else {
+        executeKill(clean, name, true)
+      }
       return
     }
     if (armedPid === clean) {
@@ -767,9 +838,26 @@ BarWidget {
     }
   }
 
+  function procKindCounts() {
+    var list = root.allProcsList || []
+    var userCnt = 0
+    var sysCnt = 0
+    for (var i = 0; i < list.length; i++) {
+      if (root.isSystemProc(list[i].name)) sysCnt++
+      else userCnt++
+    }
+    return { all: list.length, user: userCnt, system: sysCnt }
+  }
+
   function filteredTasks() {
     var source = root.taskTab === "apps" ? (root.groupedAppsList || []) : (root.allProcsList || [])
     var list = source.slice()
+    if (root.taskTab === "procs" && root.procFilterKind !== "all") {
+      var wantSys = root.procFilterKind === "system"
+      list = list.filter(function(p) {
+        return root.isSystemProc(p.name) === wantSys
+      })
+    }
     var q = String(root.taskFilter || "").trim().toLowerCase()
     if (q.length > 0) {
       list = list.filter(function(p) {
@@ -924,6 +1012,8 @@ BarWidget {
         root._prevNetTime = now
       } else if (tag === "IP" && parts.length >= 2) {
         root.localIp = sanitizePlain(parts[1]) || "-"
+      } else if (tag === "HOST" && parts.length >= 2) {
+        root.hostName = sanitizePlain(line.slice(5).trim())
       } else if (tag === "LOAD" && parts.length >= 4) {
         root.loadAvg = sanitizePlain(parts[1] + " " + parts[2] + " " + parts[3])
       } else if (tag === "UP" && parts.length >= 2) {
@@ -949,10 +1039,13 @@ BarWidget {
 
       if (tag === "APPWIN") {
         var wpid = sanitizePlain(parts[1].trim())
+        var waddr = String(parts[4] || "").trim()
+        if (!/^0x[0-9a-fA-F]+$/.test(waddr)) waddr = ""
         if (wpid && wpid !== "0") {
           nextWins[wpid] = {
             appClass: sanitizePlain((parts[2] || "").trim()),
-            title: sanitizePlain((parts[3] || "").trim())
+            title: sanitizePlain((parts[3] || "").trim()),
+            address: waddr
           }
         }
         continue
@@ -1008,13 +1101,13 @@ BarWidget {
   function pollProcs(force) {
     if (!root.popupOpen) return
     if (!root.showProcs && !root.taskManagerOpen) return
-    if (!force && root.armedPid !== "") return
+    if (!force && (root.armedPid !== "" || taskListView.moving || taskListView.flicking)) return
     if (procProbeProcess.running) return
     if (root.taskManagerOpen) {
       procProbeProcess.command = [
         "sh", "-c",
         "ps -eo pid=,ppid=,%cpu=,%mem=,comm= --sort=-%cpu | awk '{pid=$1; ppid=$2; cpu=$3; mem=$4; sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, \"\"); printf \"ALLPROC\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", pid, ppid, cpu, mem, $0}'; "
-        + "command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | jq -r '.[] | \"APPWIN\\t\\(.pid // 0)\\t\\(.class // \"\")\\t\\(.title // \"\")\"' 2>/dev/null || true"
+        + "command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | jq -r '.[] | \"APPWIN\\t\\(.pid // 0)\\t\\(.class // \"\")\\t\\(.title // \"\")\\t\\(.address // \"\")\"' 2>/dev/null || true"
       ]
     } else {
       procProbeProcess.command = [
@@ -1085,6 +1178,8 @@ BarWidget {
       + "if [ \"$1\" = \"1\" ]; then "
       + "  ip=$(ip -4 -o addr show scope global 2>/dev/null | awk 'NR==1{split($4,a,\"/\"); print a[1]}'); "
       + "  echo \"IP ${ip:--}\"; "
+      + "  hn=$(cat /proc/sys/kernel/hostname 2>/dev/null || uname -n 2>/dev/null || echo \"\"); "
+      + "  [ -n \"$hn\" ] && echo \"HOST $hn\"; "
       + "  read -r l1 l5 l15 _ < /proc/loadavg; echo \"LOAD $l1 $l5 $l15\"; "
       + "  read -r up _ < /proc/uptime; echo \"UP ${up%.*}\"; "
       + "fi",
@@ -1116,12 +1211,17 @@ BarWidget {
     }
     onExited: function(exitCode, exitStatus) {
       if (exitCode === 0) {
-        var label = root._pendingKillName ? (root._pendingKillName + " (" + root._pendingKillPid + ")") : root._pendingKillPid
-        root.showKillStatus(strings.t("killSent").arg(root._pendingKillSignal).arg(label), false)
+        if (root._pendingKillCount > 1) {
+          root.showKillStatus(strings.t("killGroupSent").arg(root._pendingKillSignal).arg(root._pendingKillName).arg(root._pendingKillCount), false)
+        } else {
+          var label = root._pendingKillName ? (root._pendingKillName + " (" + root._pendingKillPid + ")") : root._pendingKillPid
+          root.showKillStatus(strings.t("killSent").arg(root._pendingKillSignal).arg(label), false)
+        }
       } else {
         var err = killProc.stderrText || ("exit " + exitCode)
         root.showKillStatus(strings.t("killFailed").arg(err), true)
       }
+      root._pendingKillCount = 0
       killProc.stderrText = ""
       recheckTimer.restart()
     }
@@ -1504,7 +1604,7 @@ BarWidget {
     height: Style.space(22)
 
     Text {
-      width: Math.max(80, parent.width - Style.space(165))
+      width: Math.max(80, parent.width - Style.space(166))
       elide: Text.ElideRight
       textFormat: Text.PlainText; renderType: Text.NativeRendering
       text: rrow.label
@@ -1601,11 +1701,47 @@ BarWidget {
     id: kb
     property string pid: ""
     property string name: ""
+    property string confirmLabel: strings.t("confirmKill")
+    property var groupPids: []
+    property string winAddress: ""
     property bool rowHovered: false
     readonly property bool isArmed: root.armedPid === kb.pid && kb.pid !== ""
 
     width: Style.space(44)
     height: Style.space(22)
+
+    // Optional hover-revealed Focus Window icon (reuses left half of reserved 44px slot)
+    Rectangle {
+      id: focusBtn
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(20)
+      height: Style.space(22)
+      radius: 2
+      visible: kb.rowHovered && !kb.isArmed && kb.winAddress !== ""
+      color: focusMouse.containsMouse ? Util.alpha(root.cAccent, 0.16) : "transparent"
+      border.width: 1
+      border.color: focusMouse.containsMouse ? root.cAccent : root.cLine
+
+      Text {
+        anchors.centerIn: parent
+        textFormat: Text.PlainText; renderType: Text.NativeRendering
+        text: "↗"
+        color: focusMouse.containsMouse ? root.cAccent : root.cMute
+        font.family: Style.font.family
+        font.pixelSize: root.pCaption
+      }
+
+      MouseArea {
+        id: focusMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onEntered: if (root.bar) root.bar.showTooltip(focusBtn, strings.t("focusWindow"))
+        onExited: if (root.bar) root.bar.hideTooltip(focusBtn)
+        onClicked: root.focusAppWindow(kb.winAddress)
+      }
+    }
 
     Rectangle {
       id: kbRect
@@ -1647,7 +1783,7 @@ BarWidget {
       Text {
         anchors.centerIn: parent
         textFormat: Text.PlainText; renderType: Text.NativeRendering
-        text: kb.isArmed ? strings.t("confirmKill") : "×"
+        text: kb.isArmed ? kb.confirmLabel : "×"
         color: kb.isArmed ? root.contrastOn(root.cBad) : (kbMouse.containsMouse ? root.cBad : root.cMute)
         font.family: Style.font.family
         font.pixelSize: kb.isArmed ? root.pCaption : root.pBodySmall
@@ -1659,8 +1795,16 @@ BarWidget {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: if (root.bar) {
+          var tip = (kb.groupPids && kb.groupPids.length > 1)
+            ? strings.t("quitGroupTip").arg(kb.pid).arg(kb.groupPids.length)
+            : strings.t("killPidTip").arg(kb.pid)
+          root.bar.showTooltip(kbRect, tip)
+        }
+        onExited: if (root.bar) root.bar.hideTooltip(kbRect)
         onClicked: function(mouse) {
-          root.armOrKill(kb.pid, kb.name, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+          if (root.bar) root.bar.hideTooltip(kbRect)
+          root.armOrKill(kb.pid, kb.name, (mouse.modifiers & Qt.ShiftModifier) !== 0, kb.groupPids)
         }
       }
     }
@@ -1714,6 +1858,8 @@ BarWidget {
         root.pollProcs(true)
       } else {
         root.armedPid = ""
+        root.selectedTaskIdx = -1
+        root.filterMenuOpen = false
       }
     }
 
@@ -1724,8 +1870,14 @@ BarWidget {
       focus: root.popupOpen
 
       Keys.onPressed: function(event) {
+        var inSearch = taskSearchInput.activeFocus
+        var inTasks = root.taskManagerOpen && !root.settingsOpen
+        var listLen = inTasks ? taskSortRow.tasksModel.length : 0
+
         if (event.key === Qt.Key_Escape) {
-          if (taskSearchInput.activeFocus && taskSearchInput.text.length > 0) {
+          if (root.filterMenuOpen) {
+            root.filterMenuOpen = false
+          } else if (inSearch && taskSearchInput.text.length > 0) {
             taskSearchInput.text = ""
             root.taskFilter = ""
             rootItem.forceActiveFocus()
@@ -1733,26 +1885,59 @@ BarWidget {
             root.popupOpen = false
           }
           event.accepted = true
-        } else if (event.key === Qt.Key_Space && !taskSearchInput.activeFocus) {
+        } else if (inTasks && inSearch && event.key === Qt.Key_Down && listLen > 0) {
+          root.selectedTaskIdx = 0
+          rootItem.forceActiveFocus()
+          taskListView.positionViewAtIndex(0, ListView.Contain)
+          event.accepted = true
+        } else if (inTasks && !inSearch && (event.key === Qt.Key_Down || event.key === Qt.Key_J) && listLen > 0) {
+          root.selectedTaskIdx = Math.min(listLen - 1, root.selectedTaskIdx + 1)
+          taskListView.positionViewAtIndex(root.selectedTaskIdx, ListView.Contain)
+          event.accepted = true
+        } else if (inTasks && !inSearch && (event.key === Qt.Key_Up || event.key === Qt.Key_K) && listLen > 0) {
+          root.selectedTaskIdx = root.selectedTaskIdx <= 0 ? 0 : root.selectedTaskIdx - 1
+          taskListView.positionViewAtIndex(root.selectedTaskIdx, ListView.Contain)
+          event.accepted = true
+        } else if (inTasks && !inSearch && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.selectedTaskIdx >= 0 && root.selectedTaskIdx < listLen) {
+          var sel = taskSortRow.tasksModel[root.selectedTaskIdx]
+          if (root.taskTab === "apps") {
+            if (sel.winAddress) root.focusAppWindow(sel.winAddress)
+            else if ((sel.count || 0) > 1) root.expandedAppKey = (root.expandedAppKey === sel.key ? "" : sel.key)
+          }
+          event.accepted = true
+        } else if (inTasks && !inSearch && event.key === Qt.Key_Right && root.taskTab === "apps" && root.selectedTaskIdx >= 0 && root.selectedTaskIdx < listLen) {
+          var selR = taskSortRow.tasksModel[root.selectedTaskIdx]
+          if ((selR.count || 0) > 1) root.expandedAppKey = selR.key
+          event.accepted = true
+        } else if (inTasks && !inSearch && event.key === Qt.Key_Left && root.taskTab === "apps") {
+          root.expandedAppKey = ""
+          event.accepted = true
+        } else if (inTasks && !inSearch && event.key === Qt.Key_X && root.selectedTaskIdx >= 0 && root.selectedTaskIdx < listLen) {
+          var selK = taskSortRow.tasksModel[root.selectedTaskIdx]
+          root.armOrKill(selK.pid, selK.name, (event.modifiers & Qt.ShiftModifier) !== 0, root.taskTab === "apps" ? (selK.pids || []) : [])
+          event.accepted = true
+        } else if (event.key === Qt.Key_Space && !inSearch) {
           root.paused = !root.paused
           event.accepted = true
-        } else if (event.key === Qt.Key_Tab && !taskSearchInput.activeFocus && !root.settingsOpen) {
+        } else if (event.key === Qt.Key_Tab && !inSearch && !root.settingsOpen) {
           if (root.taskManagerOpen) {
             root.setTaskTab(root.taskTab === "apps" ? "procs" : "apps")
           } else {
             root.setProcTab(root.procTab === "cpu" ? "ram" : "cpu")
           }
           event.accepted = true
-        } else if (event.key === Qt.Key_T && !taskSearchInput.activeFocus) {
+        } else if (event.key === Qt.Key_T && !inSearch) {
           root.settingsOpen = false
+          root.filterMenuOpen = false
           root.taskManagerOpen = !root.taskManagerOpen
+          root.selectedTaskIdx = -1
           if (root.taskManagerOpen) root.pollProcs(true)
           event.accepted = true
-        } else if (event.key === Qt.Key_B && !taskSearchInput.activeFocus) {
+        } else if (event.key === Qt.Key_B && !inSearch) {
           root.popupOpen = false
           if (root.bar) root.bar.run("omarchy-launch-tui btop")
           event.accepted = true
-        } else if (event.key === Qt.Key_Slash && root.taskManagerOpen && !root.settingsOpen && !taskSearchInput.activeFocus) {
+        } else if (event.key === Qt.Key_Slash && inTasks && !inSearch) {
           taskSearchInput.forceActiveFocus()
           event.accepted = true
         }
@@ -1783,11 +1968,15 @@ BarWidget {
           spacing: Style.space(8)
 
           Column {
+            width: Math.max(0, parent.width - hdrBtns.implicitWidth - Style.space(8))
+            clip: true
             spacing: 1
 
             Text {
+              width: parent.width
+              elide: Text.ElideRight
               textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: strings.t("title")
+              text: root.hostName !== "" ? root.hostName : strings.t("title")
               color: root.cInk
               font.family: Style.font.family
               font.pixelSize: root.pBody + 1
@@ -1795,9 +1984,12 @@ BarWidget {
             }
 
             Row {
+              width: parent.width
               spacing: Style.space(6)
 
               Text {
+                width: Math.min(implicitWidth, Math.max(0, parent.width - (pausedChip.visible ? pausedChip.implicitWidth + Style.space(6) : 0)))
+                elide: Text.ElideRight
                 textFormat: Text.PlainText; renderType: Text.NativeRendering
                 text: "up " + root.uptimeStr + " · load " + root.loadAvg
                 color: root.cMute
@@ -1807,6 +1999,7 @@ BarWidget {
               }
 
               Rectangle {
+                id: pausedChip
                 visible: root.paused
                 implicitWidth: pausedLbl.implicitWidth + Style.space(10)
                 implicitHeight: Style.space(16)
@@ -1835,11 +2028,6 @@ BarWidget {
             }
           }
 
-          Item {
-            width: Math.max(0, parent.width - x - hdrBtns.implicitWidth)
-            height: 1
-          }
-
           Row {
             id: hdrBtns
             spacing: Style.space(4)
@@ -1849,6 +2037,7 @@ BarWidget {
               label: strings.t("tasks")
               onClicked: {
                 root.settingsOpen = false
+                root.filterMenuOpen = false
                 root.taskManagerOpen = true
                 root.pollProcs(true)
               }
@@ -1860,7 +2049,10 @@ BarWidget {
               active: root.settingsOpen
               onClicked: {
                 root.settingsOpen = !root.settingsOpen
-                if (root.settingsOpen) root.taskManagerOpen = false
+                if (root.settingsOpen) {
+                  root.taskManagerOpen = false
+                  root.filterMenuOpen = false
+                }
               }
             }
 
@@ -1870,6 +2062,7 @@ BarWidget {
               active: true
               onClicked: {
                 root.taskManagerOpen = false
+                root.filterMenuOpen = false
                 root.armedPid = ""
               }
             }
@@ -1980,11 +2173,11 @@ BarWidget {
             font.pixelSize: root.pCaption
           }
 
-          // Compact single-button toggles & cycle pills
+          // Compact single-button toggles & cycle pills (labels elide safely)
           Row {
             width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optTemp"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - pillT.implicitWidth); height: 1 }
+            spacing: Style.space(8)
+            Text { width: Math.max(0, parent.width - pillT.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optTemp"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
             FlatBtn {
               id: pillT
               label: root.useFahrenheit ? "°F" : "°C"
@@ -1994,8 +2187,8 @@ BarWidget {
 
           Row {
             width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optNetUnits"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - pillN.implicitWidth); height: 1 }
+            spacing: Style.space(8)
+            Text { width: Math.max(0, parent.width - pillN.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optNetUnits"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
             FlatBtn {
               id: pillN
               label: root.netBits ? strings.t("optBits") : strings.t("optBytes")
@@ -2005,8 +2198,8 @@ BarWidget {
 
           Row {
             width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optProcsShown"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - pillP.implicitWidth); height: 1 }
+            spacing: Style.space(8)
+            Text { width: Math.max(0, parent.width - pillP.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optProcsShown"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
             FlatBtn {
               id: pillP
               label: String(root.procCount)
@@ -2016,8 +2209,8 @@ BarWidget {
 
           Row {
             width: parent.width
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optDensity"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-            Item { width: Math.max(0, parent.width - x - pillDen.implicitWidth); height: 1 }
+            spacing: Style.space(8)
+            Text { width: Math.max(0, parent.width - pillDen.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optDensity"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
             FlatBtn {
               id: pillDen
               label: root.compactMode ? strings.t("optCompact") : strings.t("optComfortable")
@@ -2068,8 +2261,8 @@ BarWidget {
 
             Row {
               width: parent.width
-              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optRefresh"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-              Item { width: Math.max(0, parent.width - x - pillR.implicitWidth); height: 1 }
+              spacing: Style.space(8)
+              Text { width: Math.max(0, parent.width - pillR.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optRefresh"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
               FlatBtn {
                 id: pillR
                 label: (root.pollMs / 1000) + "s"
@@ -2079,8 +2272,8 @@ BarWidget {
 
             Row {
               width: parent.width
-              Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optPopupPos"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
-              Item { width: Math.max(0, parent.width - x - pillPos.implicitWidth); height: 1 }
+              spacing: Style.space(8)
+              Text { width: Math.max(0, parent.width - pillPos.implicitWidth - Style.space(8)); elide: Text.ElideRight; textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("optPopupPos"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pBodySmall; anchors.verticalCenter: parent.verticalCenter }
               FlatBtn {
                 id: pillPos
                 label: root.popupPos === "center" ? strings.t("optCenter") : strings.t("optAnchor")
@@ -2212,7 +2405,13 @@ BarWidget {
               font.pixelSize: root.pBodySmall
               clip: true
               text: root.taskFilter
-              onTextChanged: root.taskFilter = text
+              onTextChanged: {
+                if (root.taskFilter !== text) {
+                  root.taskFilter = text
+                  root.selectedTaskIdx = -1
+                  taskListView.contentY = 0
+                }
+              }
             }
 
             Text {
@@ -2363,25 +2562,88 @@ BarWidget {
               }
             }
 
-            Item { width: Math.max(0, parent.width - taskTabsRow.implicitWidth - btopLink.implicitWidth - Style.space(24)); height: 1 }
+            Item { width: Math.max(0, parent.width - taskTabsRow.implicitWidth - taskActionsRow.implicitWidth - Style.space(24)); height: 1 }
 
-            Text {
-              id: btopLink
-              textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: strings.t("btop") + " ↗"
-              color: btopLinkArea.containsMouse ? root.cAccent : root.cMute
-              font.family: Style.font.family
-              font.pixelSize: root.pCaption
+            Row {
+              id: taskActionsRow
+              spacing: Style.space(4)
               anchors.verticalCenter: parent.verticalCenter
 
-              MouseArea {
-                id: btopLinkArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  root.popupOpen = false
-                  if (root.bar) root.bar.run("omarchy-launch-tui btop")
+              // Single filter & sort icon button (replaces separate All/User/System row)
+              Rectangle {
+                id: filterMenuBtn
+                readonly property bool hasActiveFilter: (root.taskTab === "procs" && root.procFilterKind !== "all") || root.taskSort !== "cpu" || root.taskSortAsc
+                width: Style.space(22)
+                height: Style.space(22)
+                radius: 2
+                color: root.filterMenuOpen ? Util.alpha(root.cAccent, 0.16) : (filterBtnArea.containsMouse ? Util.alpha(root.cInk, 0.06) : "transparent")
+                border.width: 1
+                border.color: root.filterMenuOpen ? root.cAccent : (filterBtnArea.containsMouse ? root.cMute : root.cLine)
+
+                OpticalGlyph {
+                  anchors.centerIn: parent
+                  width: Style.space(13)
+                  height: Style.space(13)
+                  paintedSize: Style.space(12)
+                  fontFamily: root.barFont
+                  text: "\u{F0232}"
+                  color: root.filterMenuOpen || parent.hasActiveFilter ? root.cAccent : root.cMute
+                }
+
+                Rectangle {
+                  visible: parent.hasActiveFilter
+                  width: Style.space(5)
+                  height: Style.space(5)
+                  radius: width / 2
+                  color: root.cAccent
+                  anchors.top: parent.top
+                  anchors.right: parent.right
+                  anchors.topMargin: 2
+                  anchors.rightMargin: 2
+                }
+
+                MouseArea {
+                  id: filterBtnArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: if (root.bar) root.bar.showTooltip(filterMenuBtn, strings.t("filterMenu"))
+                  onExited: if (root.bar) root.bar.hideTooltip(filterMenuBtn)
+                  onClicked: root.filterMenuOpen = !root.filterMenuOpen
+                }
+              }
+
+              // Compact btop icon button right beside filter icon
+              Rectangle {
+                id: btopIconBtn
+                width: Style.space(22)
+                height: Style.space(22)
+                radius: 2
+                color: btopBtnArea.containsMouse ? Util.alpha(root.cInk, 0.06) : "transparent"
+                border.width: 1
+                border.color: btopBtnArea.containsMouse ? root.cAccent : root.cLine
+
+                OpticalGlyph {
+                  anchors.centerIn: parent
+                  width: Style.space(13)
+                  height: Style.space(13)
+                  paintedSize: Style.space(12)
+                  fontFamily: root.barFont
+                  text: "\u{F018D}"
+                  color: btopBtnArea.containsMouse ? root.cAccent : root.cMute
+                }
+
+                MouseArea {
+                  id: btopBtnArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: if (root.bar) root.bar.showTooltip(btopIconBtn, strings.t("openBtop"))
+                  onExited: if (root.bar) root.bar.hideTooltip(btopIconBtn)
+                  onClicked: {
+                    root.popupOpen = false
+                    if (root.bar) root.bar.run("omarchy-launch-tui btop")
+                  }
                 }
               }
             }
@@ -2417,30 +2679,82 @@ BarWidget {
 
           Rectangle { width: parent.width; height: 1; color: root.cLine }
 
-          // Scrollable process list
-          ListView {
-            id: taskListView
+          // Scrollable process list + inline Filter & Sort popover overlay
+          Item {
             width: parent.width
             height: Style.space(340)
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            model: taskSortRow.tasksModel
 
-            Text {
+            ListView {
+              id: taskListView
+              anchors.fill: parent
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              model: taskSortRow.tasksModel
+              property real _savedY: 0
+              property bool _restoringY: false
+
+            onContentYChanged: {
+              if (!_restoringY && contentY >= 0) _savedY = contentY
+            }
+
+            onModelChanged: {
+              var targetY = _savedY
+              if (root.selectedTaskIdx >= taskSortRow.tasksModel.length) {
+                root.selectedTaskIdx = taskSortRow.tasksModel.length - 1
+              }
+              if (targetY <= 0) return
+              _restoringY = true
+              Qt.callLater(function() {
+                var maxY = Math.max(0, taskListView.contentHeight - taskListView.height)
+                taskListView.contentY = Math.min(targetY, maxY)
+                taskListView._restoringY = false
+              })
+            }
+
+            Column {
               anchors.centerIn: parent
               visible: taskSortRow.tasksModel.length === 0
-              textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: root.taskTab === "apps"
-                ? (String(root.taskFilter || "").trim().length > 0 ? strings.t("noMatchingApps") : strings.t("noAppsRunning"))
-                : strings.t("noMatchingProcs")
-              color: root.cMute
-              font.family: Style.font.family
-              font.pixelSize: root.pBodySmall
+              spacing: Style.space(6)
+              readonly property int otherMatches: (root.taskTab === "apps" && String(root.taskFilter || "").trim().length > 0)
+                ? root.countProcMatches(root.taskFilter)
+                : 0
+
+              Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                textFormat: Text.PlainText; renderType: Text.NativeRendering
+                text: root.taskTab === "apps"
+                  ? (String(root.taskFilter || "").trim().length > 0 ? strings.t("noMatchingApps") : strings.t("noAppsRunning"))
+                  : strings.t("noMatchingProcs")
+                color: root.cMute
+                font.family: Style.font.family
+                font.pixelSize: root.pBodySmall
+              }
+
+              Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: parent.otherMatches > 0
+                textFormat: Text.PlainText; renderType: Text.NativeRendering
+                text: strings.t("seeInProcs").arg(parent.otherMatches)
+                color: root.cAccent
+                font.family: Style.font.family
+                font.pixelSize: root.pCaption + 1
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.setTaskTab("procs")
+                }
+              }
             }
 
             delegate: Column {
               id: taskDel
               width: taskListView.width
+              readonly property bool isAppRow: root.taskTab === "apps"
+              readonly property bool isExpandable: isAppRow && (modelData.count || 0) > 1
+              readonly property bool isExpanded: isExpandable && root.expandedAppKey === modelData.key
+              readonly property bool hasWin: isAppRow && !!modelData.winAddress
+              readonly property bool isSelected: root.selectedTaskIdx === index
 
               Rectangle {
                 visible: index > 0
@@ -2467,11 +2781,38 @@ BarWidget {
                   visible: root.taskSort === "cpu" || root.taskSort === "mem"
                 }
 
-                // Row hover highlight tying process name to revealed kill button
+                // Row hover / keyboard selection highlight
                 Rectangle {
                   anchors.fill: parent
                   radius: 2
-                  color: tmHover.hovered ? Util.alpha(root.cInk, 0.045) : "transparent"
+                  color: taskDel.isSelected
+                    ? Util.alpha(root.cAccent, 0.11)
+                    : (tmHover.hovered ? Util.alpha(root.cInk, 0.045) : (taskDel.isExpanded ? Util.alpha(root.cAccent, 0.04) : "transparent"))
+                }
+
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  width: 2
+                  color: root.cAccent
+                  visible: taskDel.isSelected
+                }
+
+                // Click to expand grouped app children; double-click to focus window
+                MouseArea {
+                  anchors.fill: parent
+                  acceptedButtons: Qt.LeftButton
+                  cursorShape: (taskDel.isExpandable || taskDel.hasWin) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onClicked: {
+                    root.selectedTaskIdx = index
+                    if (taskDel.isExpandable) {
+                      root.expandedAppKey = taskDel.isExpanded ? "" : modelData.key
+                    }
+                  }
+                  onDoubleClicked: {
+                    if (taskDel.hasWin) root.focusAppWindow(modelData.winAddress)
+                  }
                 }
 
                 Row {
@@ -2490,38 +2831,61 @@ BarWidget {
                     }
 
                     Text {
-                      width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
+                      width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - (badgeRect.visible ? badgeRect.implicitWidth + Style.space(10) : Style.space(48))))
                       textFormat: Text.PlainText; renderType: Text.NativeRendering
                       text: modelData.name
                       color: root.cInk
                       font.family: Style.font.family
                       font.pixelSize: root.pBodySmall
+                      font.bold: taskDel.isExpanded
                       elide: Text.ElideRight
                       anchors.verticalCenter: parent.verticalCenter
                     }
 
+                    // Multi-window / grouped process count badge
                     Rectangle {
-                      visible: root.taskTab === "apps" && (modelData.count || 0) > 1
-                      implicitWidth: cntTxt.implicitWidth + Style.space(8)
+                      id: badgeRect
+                      visible: taskDel.isAppRow && ((modelData.count || 0) > 1 || (modelData.winCount || 0) > 1)
+                      implicitWidth: badgeTxt.implicitWidth + Style.space(8)
                       implicitHeight: Style.space(15)
                       radius: 2
-                      color: Util.alpha(root.cInk, 0.08)
+                      color: taskDel.isExpanded ? Util.alpha(root.cAccent, 0.16) : Util.alpha(root.cInk, 0.08)
                       anchors.verticalCenter: parent.verticalCenter
 
                       Text {
-                        id: cntTxt
+                        id: badgeTxt
                         anchors.centerIn: parent
                         textFormat: Text.PlainText; renderType: Text.NativeRendering
-                        text: String(modelData.count || 0)
-                        color: root.cMute
+                        text: {
+                          var w = modelData.winCount || 0
+                          var c = modelData.count || 0
+                          var base = (w > 1 && c > 1)
+                            ? strings.t("multiWinCount").arg(w).arg(c)
+                            : (w > 1 ? strings.t("multiWinOnly").arg(w) : String(c))
+                          return taskDel.isExpandable ? (base + (taskDel.isExpanded ? " ▾" : " ▸")) : base
+                        }
+                        color: taskDel.isExpanded ? root.cAccent : root.cMute
                         font.family: Style.font.family
                         font.pixelSize: root.pCaption - 1
                         font.features: ({ "tnum": 1 })
                       }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                        onEntered: if (root.bar) {
+                          var tip = (modelData.winCount || 0) > 1
+                            ? strings.t("winBadgeTip").arg(modelData.winCount).arg(modelData.count)
+                            : strings.t("procsBadgeTip").arg(modelData.count)
+                          root.bar.showTooltip(badgeRect, tip)
+                        }
+                        onExited: if (root.bar) root.bar.hideTooltip(badgeRect)
+                      }
                     }
 
                     Text {
-                      visible: root.taskTab !== "apps" || (modelData.count || 0) <= 1
+                      visible: !taskDel.isAppRow || ((modelData.count || 0) <= 1 && (modelData.winCount || 0) <= 1)
                       textFormat: Text.PlainText; renderType: Text.NativeRendering
                       text: modelData.pid
                       color: root.cMute
@@ -2559,8 +2923,277 @@ BarWidget {
                   KillButton {
                     pid: modelData.pid
                     name: modelData.name
-                    rowHovered: tmHover.hovered
+                    confirmLabel: taskDel.isAppRow ? strings.t("confirmQuit") : strings.t("confirmKill")
+                    groupPids: taskDel.isAppRow ? (modelData.pids || []) : []
+                    winAddress: taskDel.isAppRow ? (modelData.winAddress || "") : ""
+                    rowHovered: tmHover.hovered || taskDel.isSelected
                     anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+              }
+
+              // Expand-in-place child PID tree for grouped Apps
+              Column {
+                visible: taskDel.isExpanded
+                width: parent.width
+
+                Repeater {
+                  model: taskDel.isExpanded ? (modelData.children || []) : []
+                  delegate: Item {
+                    width: taskDel.width
+                    height: Style.space(22)
+
+                    HoverHandler { id: chHover }
+
+                    // Subtle indented tree guide
+                    Rectangle {
+                      x: Style.space(11)
+                      anchors.top: parent.top
+                      anchors.bottom: parent.bottom
+                      width: 1
+                      color: root.cLine
+                    }
+
+                    Rectangle {
+                      anchors.fill: parent
+                      color: chHover.hovered ? Util.alpha(root.cInk, 0.04) : Util.alpha(root.cInk, 0.015)
+                    }
+
+                    Row {
+                      anchors.fill: parent
+                      spacing: Style.space(6)
+
+                      Row {
+                        width: parent.width - Style.space(44) - Style.space(44) - Style.space(44) - Style.space(18)
+                        spacing: Style.space(5)
+                        clip: true
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Item { width: Style.space(16); height: 1 }
+
+                        Text {
+                          width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
+                          textFormat: Text.PlainText; renderType: Text.NativeRendering
+                          text: modelData.name
+                          color: root.cMute
+                          font.family: Style.font.family
+                          font.pixelSize: root.pCaption + 1
+                          elide: Text.ElideRight
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Text {
+                          textFormat: Text.PlainText; renderType: Text.NativeRendering
+                          text: modelData.pid
+                          color: root.cMute
+                          opacity: 0.75
+                          font.family: Style.font.family
+                          font.pixelSize: root.pCaption - 1
+                          font.features: ({ "tnum": 1 })
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                      }
+
+                      Text {
+                        width: Style.space(44)
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: Commons.I18n.formatNumber(modelData.cpu, 1) + "%"
+                        color: modelData.cpu >= 50 ? root.cBad : (modelData.cpu >= 20 ? root.cWarn : root.cMute)
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption + 1
+                        font.features: ({ "tnum": 1 })
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+
+                      Text {
+                        width: Style.space(44)
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: Commons.I18n.formatNumber(modelData.mem, 1) + "%"
+                        color: modelData.mem >= 15 ? root.cBad : (modelData.mem >= 8 ? root.cWarn : root.cMute)
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption + 1
+                        font.features: ({ "tnum": 1 })
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+
+                      KillButton {
+                        pid: modelData.pid
+                        name: modelData.name
+                        confirmLabel: strings.t("confirmKill")
+                        rowHovered: chHover.hovered
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+            // Click-outside dismissal backdrop for filter popover
+            MouseArea {
+              anchors.fill: parent
+              visible: root.filterMenuOpen
+              z: 10
+              onClicked: root.filterMenuOpen = false
+            }
+
+            // Compact Filter & Sort dropdown anchored top-right inside list bounds
+            Rectangle {
+              id: filterPopover
+              visible: root.filterMenuOpen
+              z: 20
+              anchors.top: parent.top
+              anchors.right: parent.right
+              anchors.topMargin: Style.space(4)
+              width: Style.space(184)
+              implicitHeight: filterPopCol.implicitHeight + Style.space(16)
+              radius: 2
+              color: root.cPanel
+              border.width: 1
+              border.color: root.cLine
+
+              Column {
+                id: filterPopCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(8)
+                spacing: Style.space(6)
+                readonly property var kindCounts: root.filterMenuOpen ? root.procKindCounts() : ({ all: 0, user: 0, system: 0 })
+
+                // Scope section (Processes tab)
+                Column {
+                  visible: root.taskTab === "procs"
+                  width: parent.width
+                  spacing: Style.space(2)
+
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: strings.t("filterScope")
+                    color: root.cMute
+                    font.family: Style.font.family
+                    font.pixelSize: root.pCaption - 1
+                  }
+
+                  Repeater {
+                    model: [
+                      { key: "all", label: strings.t("procAll") },
+                      { key: "user", label: strings.t("procUser") },
+                      { key: "system", label: strings.t("procSystem") }
+                    ]
+                    delegate: Rectangle {
+                      readonly property bool active: root.procFilterKind === modelData.key
+                      readonly property int cnt: filterPopCol.kindCounts[modelData.key] || 0
+                      width: parent.width
+                      height: Style.space(22)
+                      radius: 2
+                      color: active ? Util.alpha(root.cAccent, 0.14) : (scopeMouse.containsMouse ? Util.alpha(root.cInk, 0.05) : "transparent")
+
+                      Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: modelData.label
+                        color: parent.active ? root.cAccent : root.cInk
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption + 1
+                        font.bold: parent.active
+                      }
+
+                      Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: String(parent.cnt)
+                        color: parent.active ? root.cAccent : root.cMute
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption
+                        font.features: ({ "tnum": 1 })
+                      }
+
+                      MouseArea {
+                        id: scopeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                          root.procFilterKind = modelData.key
+                          root.selectedTaskIdx = -1
+                          taskListView.contentY = 0
+                        }
+                      }
+                    }
+                  }
+
+                  Rectangle { width: parent.width; height: 1; color: root.cLine }
+                }
+
+                // Sort section (both Apps & Processes)
+                Column {
+                  width: parent.width
+                  spacing: Style.space(2)
+
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: strings.t("filterSort")
+                    color: root.cMute
+                    font.family: Style.font.family
+                    font.pixelSize: root.pCaption - 1
+                  }
+
+                  Repeater {
+                    model: [
+                      { key: "cpu", label: strings.t("colCpu") },
+                      { key: "mem", label: strings.t("colMem") },
+                      { key: "name", label: strings.t("colName") },
+                      { key: "pid", label: strings.t("pidLabel") }
+                    ]
+                    delegate: Rectangle {
+                      readonly property bool active: root.taskSort === modelData.key
+                      width: parent.width
+                      height: Style.space(22)
+                      radius: 2
+                      color: active ? Util.alpha(root.cAccent, 0.14) : (sortOptMouse.containsMouse ? Util.alpha(root.cInk, 0.05) : "transparent")
+
+                      Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: modelData.label
+                        color: parent.active ? root.cAccent : root.cInk
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption + 1
+                        font.bold: parent.active
+                      }
+
+                      Text {
+                        visible: parent.active
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: root.taskSortAsc ? "↑" : "↓"
+                        color: root.cAccent
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption
+                      }
+
+                      MouseArea {
+                        id: sortOptMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                          root.toggleTaskSort(modelData.key)
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -3053,105 +3686,114 @@ BarWidget {
                     color: root.cLine
                   }
 
-                  Item {
-                    width: parent.width
-                    height: Style.space(26)
+                    Item {
+                      width: parent.width
+                      height: Style.space(26)
 
-                    HoverHandler { id: mpHover }
+                      HoverHandler { id: mpHover }
 
-                    // Row hover highlight tying process name to revealed kill button
-                    Rectangle {
-                      anchors.fill: parent
-                      radius: 2
-                      color: mpHover.hovered ? Util.alpha(root.cInk, 0.045) : "transparent"
-                    }
-
-                    Row {
-                      anchors.fill: parent
-                      spacing: Style.space(8)
-
-                      Row {
-                        width: parent.width - Style.space(62) - Style.space(44) - Style.space(44) - Style.space(24)
-                        spacing: Style.space(6)
-                        clip: true
-                        anchors.verticalCenter: parent.verticalCenter
-
-                        AppIcon {
-                          procName: modelData.name
-                          anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        Text {
-                          width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
-                          textFormat: Text.PlainText; renderType: Text.NativeRendering
-                          text: modelData.name
-                          color: root.cInk
-                          font.family: Style.font.family
-                          font.pixelSize: root.pBodySmall
-                          elide: Text.ElideRight
-                          anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        Text {
-                          textFormat: Text.PlainText; renderType: Text.NativeRendering
-                          text: modelData.pid
-                          color: root.cMute
-                          font.family: Style.font.family
-                          font.pixelSize: root.pCaption
-                          font.features: ({ "tnum": 1 })
-                          anchors.verticalCenter: parent.verticalCenter
-                        }
+                      // Row hover highlight tying process name to revealed kill button
+                      Rectangle {
+                        anchors.fill: parent
+                        radius: 2
+                        color: mpHover.hovered ? Util.alpha(root.cInk, 0.045) : "transparent"
                       }
 
-                      Rectangle {
-                        width: Style.space(62)
-                        height: Style.space(6)
-                        color: root.cLine
-                        anchors.verticalCenter: parent.verticalCenter
+                      Row {
+                        anchors.fill: parent
+                        spacing: Style.space(8)
+
+                        Row {
+                          width: parent.width - Style.space(76) - Style.space(44) - Style.space(16)
+                          spacing: Style.space(6)
+                          clip: true
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          AppIcon {
+                            procName: modelData.name
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          Text {
+                            width: Math.min(implicitWidth, Math.max(20, parent.width - Style.space(22) - Style.space(48)))
+                            textFormat: Text.PlainText; renderType: Text.NativeRendering
+                            text: modelData.name
+                            color: root.cInk
+                            font.family: Style.font.family
+                            font.pixelSize: root.pBodySmall
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          Text {
+                            textFormat: Text.PlainText; renderType: Text.NativeRendering
+                            text: modelData.pid
+                            color: root.cMute
+                            font.family: Style.font.family
+                            font.pixelSize: root.pCaption
+                            font.features: ({ "tnum": 1 })
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+                        }
 
                         Rectangle {
-                          property real pct: root.procTab === "cpu" ? modelData.cpu : modelData.mem
-                          width: Math.max(1, parent.width * Math.min(1, pct * (root.procTab === "cpu" ? 0.012 : 0.05)))
-                          height: parent.height
-                          color: root.cAccent
-                          Behavior on width {
-                            NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
+                          width: Style.space(76)
+                          height: Style.space(6)
+                          color: root.cLine
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          Rectangle {
+                            property real pct: root.procTab === "cpu" ? modelData.cpu : modelData.mem
+                            width: Math.max(1, parent.width * Math.min(1, pct * (root.procTab === "cpu" ? 0.012 : 0.05)))
+                            height: parent.height
+                            color: root.cAccent
+                            Behavior on width {
+                              NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
+                            }
+                          }
+                        }
+
+                        // Right-aligned % slot swapped cleanly with KillButton on hover/arm (zero dead margin)
+                        Item {
+                          width: Style.space(44)
+                          height: Style.space(22)
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          Text {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !mpHover.hovered && !mpKb.isArmed
+                            textFormat: Text.PlainText; renderType: Text.NativeRendering
+                            text: Commons.I18n.formatNumber(root.procTab === "cpu" ? modelData.cpu : modelData.mem, 1) + "%"
+                            color: root.cInk
+                            font.family: Style.font.family
+                            font.pixelSize: root.pBodySmall
+                            font.features: ({ "tnum": 1 })
+                          }
+
+                          KillButton {
+                            id: mpKb
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            pid: modelData.pid
+                            name: modelData.name
+                            rowHovered: mpHover.hovered
                           }
                         }
                       }
-
-                      Text {
-                        width: Style.space(44)
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText; renderType: Text.NativeRendering
-                        text: Commons.I18n.formatNumber(root.procTab === "cpu" ? modelData.cpu : modelData.mem, 1) + "%"
-                        color: root.cInk
-                        font.family: Style.font.family
-                        font.pixelSize: root.pBodySmall
-                        font.features: ({ "tnum": 1 })
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
-
-                      KillButton {
-                        pid: modelData.pid
-                        name: modelData.name
-                        rowHovered: mpHover.hovered
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
                     }
-                  }
                 }
               }
             }
           }
         }
 
-        // Contextual footer keybinding hints
+        // Contextual footer keybinding hints (Flow wraps safely on narrow/scaled panels)
         Rectangle { width: parent.width; height: 1; color: root.cLine }
 
-        Row {
+        Flow {
           width: parent.width
-          spacing: Style.space(12)
+          spacing: Style.space(10)
 
           Row {
             visible: !root.settingsOpen
@@ -3184,7 +3826,7 @@ BarWidget {
           Row {
             visible: root.taskManagerOpen && !root.settingsOpen
             spacing: Style.space(4)
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintForceKill"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.taskTab === "apps" ? strings.t("hintAppKill") : strings.t("hintForceKill"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
           }
 
           Row {
