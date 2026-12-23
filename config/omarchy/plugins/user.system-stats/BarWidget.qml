@@ -132,11 +132,12 @@ BarWidget {
   property bool paused: false
   property string procTab: "cpu"
   property string armedPid: ""
+  property string taskTab: "apps"
   property string taskFilter: ""
   property string taskSort: "cpu"
   property bool taskSortAsc: false
   property int _iconEpoch: 0
-  property var _cacheBox: ({ index: null, icons: {} })
+  property var _cacheBox: ({ index: null, meta: null, icons: {}, appMeta: {} })
   property string killStatusMsg: ""
   property bool killStatusError: false
   property string _pendingKillPid: ""
@@ -180,6 +181,8 @@ BarWidget {
   property var topCpuList: []
   property var topMemList: []
   property var allProcsList: []
+  property var appWindowsMap: ({})
+  property var groupedAppsList: []
 
   property real _prevCpuTotal: -1
   property real _prevCpuIdle: -1
@@ -315,38 +318,277 @@ BarWidget {
     }
   }
 
-  function buildDesktopIconIndex() {
-    var map = {}
+  function setTaskTab(tab) {
+    var next = tab === "procs" ? "procs" : "apps"
+    if (root.taskTab !== next) {
+      root.taskTab = next
+      root.armedPid = ""
+      armTimer.stop()
+    }
+  }
+
+  function buildDesktopMetaIndex() {
+    var meta = {}
     var model = DesktopEntries.applications
     var vals = model && model.values ? model.values : []
     for (var i = 0; i < vals.length; i++) {
       var e = vals[i]
-      if (!e || !e.icon) continue
-      var ic = String(e.icon)
-      var idLow = String(e.id || "").toLowerCase().replace(/\.desktop$/, "")
-      if (idLow) {
-        if (!map[idLow]) map[idLow] = ic
-        var lastSeg = idLow.split(".").pop()
-        if (lastSeg && !map[lastSeg]) map[lastSeg] = ic
-        if (lastSeg && lastSeg.length > 15 && !map[lastSeg.slice(0, 15)]) map[lastSeg.slice(0, 15)] = ic
+      if (!e) continue
+      var info = {
+        id: String(e.id || "").replace(/\.desktop$/, ""),
+        name: String(e.name || e.id || "").replace(/\.desktop$/, ""),
+        icon: String(e.icon || ""),
+        noDisplay: e.noDisplay === true,
+        runInTerminal: e.runInTerminal === true
       }
-      var nameLow = String(e.name || "").toLowerCase()
-      if (nameLow && !map[nameLow]) map[nameLow] = ic
-      var wmLow = String(e.startupClass || "").toLowerCase()
-      if (wmLow && !map[wmLow]) map[wmLow] = ic
+      function put(k) {
+        if (!k) return
+        var existing = meta[k]
+        // Prefer visible GUI desktop entries over hidden handlers/CLI entries
+        if (!existing || (existing.noDisplay && !info.noDisplay) || (!existing.icon && info.icon)) {
+          meta[k] = info
+        }
+      }
+      var idLow = info.id.toLowerCase()
+      if (idLow) {
+        put(idLow)
+        var lastSeg = idLow.split(".").pop()
+        if (lastSeg) {
+          put(lastSeg)
+          if (lastSeg.length > 15) put(lastSeg.slice(0, 15))
+        }
+      }
+      put(info.name.toLowerCase())
+      put(String(e.startupClass || "").toLowerCase())
       var cmd = e.command
       if (cmd && cmd.length > 0) {
         var bin = String(cmd[0] || "").split("/").pop().toLowerCase()
         if (bin) {
-          if (!map[bin]) map[bin] = ic
+          put(bin)
           var binClean = bin.replace(/-(bin|esr|wrapped)$/, "")
-          if (binClean && !map[binClean]) map[binClean] = ic
-          if (bin.length > 15 && !map[bin.slice(0, 15)]) map[bin.slice(0, 15)] = ic
-          if (binClean.length > 15 && !map[binClean.slice(0, 15)]) map[binClean.slice(0, 15)] = ic
+          put(binClean)
+          if (bin.length > 15) put(bin.slice(0, 15))
+          if (binClean.length > 15) put(binClean.slice(0, 15))
         }
       }
     }
+    return meta
+  }
+
+  function buildDesktopIconIndex() {
+    var box = root._cacheBox
+    if (!box.meta) box.meta = root.buildDesktopMetaIndex()
+    var meta = box.meta
+    var map = {}
+    for (var k in meta) {
+      if (meta[k] && meta[k].icon) map[k] = meta[k].icon
+    }
     return map
+  }
+
+  readonly property var _procAliases: ({
+    "chrome": "google-chrome",
+    "google-chrome-s": "google-chrome",
+    "chrome_crashpad": "google-chrome",
+    "chrome-sandbox": "google-chrome",
+    "chromium-browse": "chromium",
+    "isolated web co": "firefox",
+    "web content": "firefox",
+    "webextensions": "firefox",
+    "privileged cont": "firefox",
+    "rdd process": "firefox",
+    "socket process": "firefox",
+    "code-oss": "visual-studio-code",
+    "code": "visual-studio-code",
+    "msedge": "microsoft-edge",
+    "gnome-terminal-": "org.gnome.Terminal",
+    "nautilus": "org.gnome.Nautilus",
+    "soffice.bin": "libreoffice-startcenter"
+  })
+
+  function isHelperProc(name) {
+    var lower = String(name || "").toLowerCase()
+    return /^(isolated web co|web content|webextensions|privileged cont|rdd process|socket process|chrome_crashpad|chrome-sandbox|crashpad_handle|zygote|gpu-process|renderer|utility)$/.test(lower)
+  }
+
+  function isSystemProc(name) {
+    var lower = String(name || "").toLowerCase()
+    return /^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|idle_inject|khugepaged|watchdog|jbd2|nvme|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|quickshell|xwayland|seatd|logind|agetty|sshd|crond|sddm|gdm|xdg-|dconf|gvfs|at-spi|gnome-keyring|fcitx|ibus|mako|dunst|swaybg|wl-paste|wl-copy)/.test(lower)
+  }
+
+  function resolveAppMeta(rawName) {
+    var raw = String(rawName || "").trim()
+    if (!raw) return null
+    var box = root._cacheBox
+    if (Object.prototype.hasOwnProperty.call(box.appMeta, raw)) return box.appMeta[raw]
+
+    var lower = raw.toLowerCase()
+    if (root.isSystemProc(lower)) {
+      box.appMeta[raw] = null
+      return null
+    }
+    if (!box.meta) box.meta = root.buildDesktopMetaIndex()
+    var meta = box.meta
+    var base = lower.replace(/-(bin|esr|wrapped|sandbox)$/, "").replace(/[_ ]?(crashpad|helper|gpu|renderer).*$/, "")
+    var firstTok = base.split(/\s+/)[0] || ""
+
+    var candidates = [raw, lower]
+    if (root._procAliases[lower]) candidates.push(root._procAliases[lower])
+    if (base && base !== lower) candidates.push(base)
+    if (firstTok && firstTok !== base && firstTok !== lower) candidates.push(firstTok)
+
+    var hit = null
+    for (var i = 0; i < candidates.length && !hit; i++) {
+      var c = candidates[i]
+      if (!c) continue
+      var m = meta[c.toLowerCase()]
+      if (m && !m.noDisplay) { hit = m; break }
+      var de = DesktopEntries.byId(c)
+      if (!de && typeof DesktopEntries.heuristicLookup === "function") de = DesktopEntries.heuristicLookup(c)
+      if (de && de.noDisplay !== true) {
+        hit = {
+          id: String(de.id || "").replace(/\.desktop$/, ""),
+          name: String(de.name || de.id || raw).replace(/\.desktop$/, ""),
+          icon: String(de.icon || ""),
+          noDisplay: false,
+          runInTerminal: de.runInTerminal === true
+        }
+        break
+      }
+    }
+
+    box.appMeta[raw] = hit
+    return hit
+  }
+
+  function classifyAppEntries(allProcs, winMap) {
+    var list = allProcs || []
+    var wins = winMap || {}
+    var byPid = {}
+    for (var i = 0; i < list.length; i++) {
+      byPid[list[i].pid] = list[i]
+    }
+
+    function canonicalFamily(name) {
+      var low = String(name || "").toLowerCase().trim()
+      if (root._procAliases[low]) return root._procAliases[low].toLowerCase()
+      return low.replace(/-(bin|esr|wrapped|sandbox)$/, "").replace(/[_ ]?(crashpad|helper|gpu|renderer).*$/, "")
+    }
+
+    function findAppForProc(p) {
+      var directWin = wins[p.pid]
+      if (directWin) {
+        var wmMeta = root.resolveAppMeta(directWin.appClass) || root.resolveAppMeta(p.name)
+        var wmKey = (wmMeta && wmMeta.id) ? wmMeta.id.toLowerCase() : (directWin.appClass || p.name).toLowerCase()
+        return {
+          key: wmKey,
+          name: (wmMeta && wmMeta.name) ? wmMeta.name : (directWin.appClass || p.name),
+          iconName: (wmMeta && wmMeta.icon) ? wmMeta.icon : (directWin.appClass || p.name),
+          isWin: true,
+          isHelper: false
+        }
+      }
+
+      var helper = root.isHelperProc(p.name)
+      var pFam = canonicalFamily(p.name)
+
+      // Walk up ancestors (max 6 hops) to attach same-family child/helper processes
+      // without swallowing unrelated CLI commands launched inside a terminal
+      var curPpid = String(p.ppid || "0")
+      var seen = {}
+      seen[p.pid] = true
+      for (var hop = 0; hop < 6 && curPpid && curPpid !== "0" && curPpid !== "1" && !seen[curPpid]; hop++) {
+        seen[curPpid] = true
+        var anc = byPid[curPpid]
+        if (!anc) break
+        var ancWin = wins[anc.pid]
+        var ancFam = canonicalFamily(anc.name)
+        var sameFam = (pFam && ancFam && pFam === ancFam)
+        if (ancWin && (helper || sameFam)) {
+          var aMeta = root.resolveAppMeta(ancWin.appClass) || root.resolveAppMeta(anc.name)
+          var aKey = (aMeta && aMeta.id) ? aMeta.id.toLowerCase() : (ancWin.appClass || anc.name).toLowerCase()
+          return {
+            key: aKey,
+            name: (aMeta && aMeta.name) ? aMeta.name : (ancWin.appClass || anc.name),
+            iconName: (aMeta && aMeta.icon) ? aMeta.icon : (ancWin.appClass || anc.name),
+            isWin: false,
+            isHelper: helper
+          }
+        }
+        curPpid = String(anc.ppid || "0")
+      }
+
+      // Fallback: non-terminal GUI app matched via DesktopEntries (e.g. tray apps)
+      var meta = root.resolveAppMeta(p.name)
+      if (meta && !meta.noDisplay && !meta.runInTerminal) {
+        return {
+          key: meta.id ? meta.id.toLowerCase() : meta.name.toLowerCase(),
+          name: meta.name || p.name,
+          iconName: meta.icon || p.name,
+          isWin: false,
+          isHelper: helper
+        }
+      }
+
+      return null
+    }
+
+    var groups = {}
+    for (var j = 0; j < list.length; j++) {
+      var proc = list[j]
+      var info = findAppForProc(proc)
+      if (!info) continue
+      var g = groups[info.key]
+      if (!g) {
+        g = {
+          key: info.key,
+          name: info.name,
+          iconName: info.iconName,
+          pid: proc.pid,
+          cpu: 0,
+          mem: 0,
+          count: 0,
+          winCount: 0,
+          pids: [],
+          hasWinPid: false,
+          mainIsHelper: info.isHelper,
+          mainCpu: -1,
+          isApp: true
+        }
+        groups[info.key] = g
+      }
+      g.cpu += proc.cpu
+      g.mem += proc.mem
+      g.count += 1
+      g.pids.push(proc.pid)
+      if (info.isWin) {
+        g.winCount += 1
+        if (!g.hasWinPid || proc.cpu > g.mainCpu) {
+          g.pid = proc.pid
+          g.hasWinPid = true
+          g.mainIsHelper = false
+          g.mainCpu = proc.cpu
+        }
+      } else if (!g.hasWinPid) {
+        if ((g.mainIsHelper && !info.isHelper) ||
+            (g.mainIsHelper === info.isHelper && (Number(proc.pid) < Number(g.pid)))) {
+          g.pid = proc.pid
+          g.mainIsHelper = info.isHelper
+        }
+      }
+    }
+
+    var out = []
+    for (var gk in groups) {
+      var gr = groups[gk]
+      gr.cpu = Math.round(gr.cpu * 10) / 10
+      gr.mem = Math.round(gr.mem * 10) / 10
+      out.push(gr)
+    }
+    out.sort(function(a, b) {
+      return (b.cpu - a.cpu) || (b.mem - a.mem)
+    })
+    return out
   }
 
   function resolveAppIcon(procName, epoch) {
@@ -526,12 +768,19 @@ BarWidget {
   }
 
   function filteredTasks() {
-    var list = (root.allProcsList || []).slice()
+    var source = root.taskTab === "apps" ? (root.groupedAppsList || []) : (root.allProcsList || [])
+    var list = source.slice()
     var q = String(root.taskFilter || "").trim().toLowerCase()
     if (q.length > 0) {
       list = list.filter(function(p) {
-        return String(p.name || "").toLowerCase().indexOf(q) !== -1 ||
-               String(p.pid || "").indexOf(q) !== -1
+        if (String(p.name || "").toLowerCase().indexOf(q) !== -1) return true
+        if (String(p.pid || "").indexOf(q) !== -1) return true
+        if (p.pids && p.pids.length > 0) {
+          for (var i = 0; i < p.pids.length; i++) {
+            if (String(p.pids[i]).indexOf(q) !== -1) return true
+          }
+        }
+        return false
       })
     }
     var sortKey = root.taskSort
@@ -688,16 +937,43 @@ BarWidget {
     var nextTopCpu = []
     var nextTopMem = []
     var nextAll = []
+    var nextWins = {}
     var lines = String(output || "").split("\n")
 
     for (var i = 0; i < lines.length; i++) {
       var raw = lines[i]
       if (!raw || !raw.trim()) continue
       var parts = raw.split("\t")
-      if (parts.length < 5) continue
+      if (parts.length < 4) continue
       var tag = parts[0].trim()
+
+      if (tag === "APPWIN") {
+        var wpid = sanitizePlain(parts[1].trim())
+        if (wpid && wpid !== "0") {
+          nextWins[wpid] = {
+            appClass: sanitizePlain((parts[2] || "").trim()),
+            title: sanitizePlain((parts[3] || "").trim())
+          }
+        }
+        continue
+      }
+
+      if (tag === "ALLPROC" && parts.length >= 6) {
+        var aEntry = {
+          pid: sanitizePlain(parts[1].trim()),
+          ppid: sanitizePlain(parts[2].trim()) || "0",
+          cpu: Number(parts[3]) || 0,
+          mem: Number(parts[4]) || 0,
+          name: sanitizePlain(parts[5].trim())
+        }
+        if (aEntry.pid) nextAll.push(aEntry)
+        continue
+      }
+
+      if (parts.length < 5) continue
       var entry = {
         pid: sanitizePlain(parts[1].trim()),
+        ppid: "0",
         cpu: Number(parts[2]) || 0,
         mem: Number(parts[3]) || 0,
         name: sanitizePlain(parts[4].trim())
@@ -709,7 +985,9 @@ BarWidget {
     }
 
     if (nextAll.length > 0) {
+      root.appWindowsMap = nextWins
       root.allProcsList = nextAll
+      root.groupedAppsList = root.classifyAppEntries(nextAll, nextWins)
       root.topCpuList = nextAll.slice(0, 8)
       root.topMemList = nextAll.slice().sort(function(a, b) {
         return (b.mem - a.mem) || (b.cpu - a.cpu)
@@ -735,7 +1013,8 @@ BarWidget {
     if (root.taskManagerOpen) {
       procProbeProcess.command = [
         "sh", "-c",
-        "ps -eo pid=,%cpu=,%mem=,comm= --sort=-%cpu | awk '{pid=$1; cpu=$2; mem=$3; sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, \"\"); printf \"ALLPROC\\t%s\\t%s\\t%s\\t%s\\n\", pid, cpu, mem, $0}'"
+        "ps -eo pid=,ppid=,%cpu=,%mem=,comm= --sort=-%cpu | awk '{pid=$1; ppid=$2; cpu=$3; mem=$4; sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, \"\"); printf \"ALLPROC\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", pid, ppid, cpu, mem, $0}'; "
+        + "command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && hyprctl clients -j 2>/dev/null | jq -r '.[] | \"APPWIN\\t\\(.pid // 0)\\t\\(.class // \"\")\\t\\(.title // \"\")\"' 2>/dev/null || true"
       ]
     } else {
       procProbeProcess.command = [
@@ -885,7 +1164,9 @@ BarWidget {
     target: DesktopEntries
     function onApplicationsChanged() {
       root._cacheBox.index = null
+      root._cacheBox.meta = null
       root._cacheBox.icons = {}
+      root._cacheBox.appMeta = {}
       root._iconEpoch++
     }
   }
@@ -1455,8 +1736,12 @@ BarWidget {
         } else if (event.key === Qt.Key_Space && !taskSearchInput.activeFocus) {
           root.paused = !root.paused
           event.accepted = true
-        } else if (event.key === Qt.Key_Tab && !taskSearchInput.activeFocus && !root.settingsOpen && !root.taskManagerOpen) {
-          root.setProcTab(root.procTab === "cpu" ? "ram" : "cpu")
+        } else if (event.key === Qt.Key_Tab && !taskSearchInput.activeFocus && !root.settingsOpen) {
+          if (root.taskManagerOpen) {
+            root.setTaskTab(root.taskTab === "apps" ? "procs" : "apps")
+          } else {
+            root.setProcTab(root.procTab === "cpu" ? "ram" : "cpu")
+          }
           event.accepted = true
         } else if (event.key === Qt.Key_T && !taskSearchInput.activeFocus) {
           root.settingsOpen = false
@@ -1974,22 +2259,111 @@ BarWidget {
             }
           }
 
-          // Info row + clickable table column headers (replaces 5 toolbar buttons)
+          // Underline tabs (Apps | Processes) + btop link — replaces count row with zero extra height
           Row {
             id: taskSortRow
             width: parent.width
+            height: Style.space(24)
+            spacing: Style.space(12)
             readonly property var tasksModel: root.taskManagerOpen ? root.filteredTasks() : []
 
-            Text {
-              textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: strings.t("procCountLabel").arg(taskSortRow.tasksModel.length)
-              color: root.cMute
-              font.family: Style.font.family
-              font.pixelSize: root.pCaption
-              anchors.verticalCenter: parent.verticalCenter
+            Row {
+              id: taskTabsRow
+              spacing: Style.space(14)
+              height: parent.height
+
+              Item {
+                width: appsTabRow.implicitWidth
+                height: parent.height
+                readonly property bool active: root.taskTab === "apps"
+
+                Row {
+                  id: appsTabRow
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(5)
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: strings.t("tabApps")
+                    color: parent.parent.active ? root.cInk : (appsTabArea.containsMouse ? root.cInk : root.cMute)
+                    font.family: Style.font.family
+                    font.pixelSize: root.pBodySmall
+                    font.bold: parent.parent.active
+                  }
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: String((root.groupedAppsList || []).length)
+                    color: parent.parent.active ? root.cAccent : root.cMute
+                    font.family: Style.font.family
+                    font.pixelSize: root.pCaption
+                    font.features: ({ "tnum": 1 })
+                    anchors.baseline: parent.children[0].baseline
+                  }
+                }
+
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: 2
+                  color: parent.active ? root.cAccent : "transparent"
+                }
+
+                MouseArea {
+                  id: appsTabArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.setTaskTab("apps")
+                }
+              }
+
+              Item {
+                width: procsTabRow.implicitWidth
+                height: parent.height
+                readonly property bool active: root.taskTab === "procs"
+
+                Row {
+                  id: procsTabRow
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(5)
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: strings.t("tabProcs")
+                    color: parent.parent.active ? root.cInk : (procsTabArea.containsMouse ? root.cInk : root.cMute)
+                    font.family: Style.font.family
+                    font.pixelSize: root.pBodySmall
+                    font.bold: parent.parent.active
+                  }
+                  Text {
+                    textFormat: Text.PlainText; renderType: Text.NativeRendering
+                    text: String((root.allProcsList || []).length)
+                    color: parent.parent.active ? root.cAccent : root.cMute
+                    font.family: Style.font.family
+                    font.pixelSize: root.pCaption
+                    font.features: ({ "tnum": 1 })
+                    anchors.baseline: parent.children[0].baseline
+                  }
+                }
+
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: 2
+                  color: parent.active ? root.cAccent : "transparent"
+                }
+
+                MouseArea {
+                  id: procsTabArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.setTaskTab("procs")
+                }
+              }
             }
 
-            Item { width: Math.max(0, parent.width - x - btopLink.implicitWidth); height: 1 }
+            Item { width: Math.max(0, parent.width - taskTabsRow.implicitWidth - btopLink.implicitWidth - Style.space(24)); height: 1 }
 
             Text {
               id: btopLink
@@ -2056,7 +2430,9 @@ BarWidget {
               anchors.centerIn: parent
               visible: taskSortRow.tasksModel.length === 0
               textFormat: Text.PlainText; renderType: Text.NativeRendering
-              text: strings.t("noMatchingProcs")
+              text: root.taskTab === "apps"
+                ? (String(root.taskFilter || "").trim().length > 0 ? strings.t("noMatchingApps") : strings.t("noAppsRunning"))
+                : strings.t("noMatchingProcs")
               color: root.cMute
               font.family: Style.font.family
               font.pixelSize: root.pBodySmall
@@ -2109,7 +2485,7 @@ BarWidget {
                     anchors.verticalCenter: parent.verticalCenter
 
                     AppIcon {
-                      procName: modelData.name
+                      procName: modelData.iconName || modelData.name
                       anchors.verticalCenter: parent.verticalCenter
                     }
 
@@ -2124,7 +2500,28 @@ BarWidget {
                       anchors.verticalCenter: parent.verticalCenter
                     }
 
+                    Rectangle {
+                      visible: root.taskTab === "apps" && (modelData.count || 0) > 1
+                      implicitWidth: cntTxt.implicitWidth + Style.space(8)
+                      implicitHeight: Style.space(15)
+                      radius: 2
+                      color: Util.alpha(root.cInk, 0.08)
+                      anchors.verticalCenter: parent.verticalCenter
+
+                      Text {
+                        id: cntTxt
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText; renderType: Text.NativeRendering
+                        text: String(modelData.count || 0)
+                        color: root.cMute
+                        font.family: Style.font.family
+                        font.pixelSize: root.pCaption - 1
+                        font.features: ({ "tnum": 1 })
+                      }
+                    }
+
                     Text {
+                      visible: root.taskTab !== "apps" || (modelData.count || 0) <= 1
                       textFormat: Text.PlainText; renderType: Text.NativeRendering
                       text: modelData.pid
                       color: root.cMute
@@ -2757,10 +3154,10 @@ BarWidget {
           spacing: Style.space(12)
 
           Row {
-            visible: !root.settingsOpen && !root.taskManagerOpen
+            visible: !root.settingsOpen
             spacing: Style.space(4)
             Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: "Tab"; color: root.cInk; font.family: Style.font.family; font.pixelSize: root.pCaption }
-            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: strings.t("hintTab"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
+            Text { textFormat: Text.PlainText; renderType: Text.NativeRendering; text: root.taskManagerOpen ? strings.t("hintTaskTab") : strings.t("hintTab"); color: root.cMute; font.family: Style.font.family; font.pixelSize: root.pCaption }
           }
 
           Row {
