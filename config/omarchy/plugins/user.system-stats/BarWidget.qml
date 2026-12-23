@@ -363,6 +363,11 @@ BarWidget {
     return c
   }
 
+  function isWrapperBin(name) {
+    var lower = String(name || "").toLowerCase().trim()
+    return /^(omarchy-|sh$|bash$|zsh$|fish$|dash$|ash$|env$|python$|python3(\.\d+)?$|node$|nodejs$|java$|javaw$|flatpak$|snap$|xdg-open$|gtk-launch$|gio$|uwsm$|dbus-run-session$|systemd-run$|setsid$|nohup$|nice$|timeout$|foot$|footclient$|kitty$|alacritty$|ghostty$|wezterm$|electron$|wine$|proton$)/.test(lower)
+  }
+
   function buildDesktopMetaIndex() {
     var meta = {}
     var model = DesktopEntries.applications
@@ -375,36 +380,49 @@ BarWidget {
         name: String(e.name || e.id || "").replace(/\.desktop$/, ""),
         icon: String(e.icon || ""),
         noDisplay: e.noDisplay === true,
-        runInTerminal: e.runInTerminal === true
+        runInTerminal: e.runInTerminal === true,
+        ambiguous: false
       }
-      function put(k) {
+      function put(k, allowCollisionMark) {
         if (!k) return
         var existing = meta[k]
-        // Prefer visible GUI desktop entries over hidden handlers/CLI entries
-        if (!existing || (existing.noDisplay && !info.noDisplay) || (!existing.icon && info.icon)) {
+        if (!existing) {
           meta[k] = info
+          return
         }
+        if (existing.ambiguous) return
+        // Prefer visible GUI entries over hidden handlers
+        if (existing.noDisplay && !info.noDisplay) {
+          meta[k] = info
+          return
+        }
+        if (!existing.noDisplay && info.noDisplay) return
+        // If two distinct visible desktop entries share a key (e.g. foot / libreoffice / webapps),
+        // mark it ambiguous so we never misidentify one app (or shell launcher) as another.
+        if (allowCollisionMark && existing.id.toLowerCase() !== info.id.toLowerCase()) {
+          meta[k] = { ambiguous: true, icon: "" }
+          return
+        }
+        if (!existing.icon && info.icon) meta[k] = info
       }
       var idLow = info.id.toLowerCase()
       if (idLow) {
-        put(idLow)
+        put(idLow, false)
         var lastSeg = idLow.split(".").pop()
-        if (lastSeg) {
-          put(lastSeg)
-          if (lastSeg.length > 15) put(lastSeg.slice(0, 15))
-        }
+        if (lastSeg && !root.isWrapperBin(lastSeg)) put(lastSeg, true)
       }
-      put(info.name.toLowerCase())
-      put(String(e.startupClass || "").toLowerCase())
+      var nameLow = info.name.toLowerCase()
+      if (nameLow && !root.isWrapperBin(nameLow)) put(nameLow, true)
+      var wmLow = String(e.startupClass || "").toLowerCase()
+      if (wmLow) put(wmLow, true)
       var cmd = e.command
       if (cmd && cmd.length > 0) {
         var bin = String(cmd[0] || "").split("/").pop().toLowerCase()
-        if (bin) {
-          put(bin)
+        // Never index shared launcher/wrapper binaries or 15-char truncated prefixes
+        if (bin && !root.isWrapperBin(bin)) {
+          put(bin, true)
           var binClean = bin.replace(/-(bin|esr|wrapped)$/, "")
-          put(binClean)
-          if (bin.length > 15) put(bin.slice(0, 15))
-          if (binClean.length > 15) put(binClean.slice(0, 15))
+          if (binClean && binClean !== bin && !root.isWrapperBin(binClean)) put(binClean, true)
         }
       }
     }
@@ -417,7 +435,7 @@ BarWidget {
     var meta = box.meta
     var map = {}
     for (var k in meta) {
-      if (meta[k] && meta[k].icon) map[k] = meta[k].icon
+      if (meta[k] && !meta[k].ambiguous && meta[k].icon) map[k] = meta[k].icon
     }
     return map
   }
@@ -449,18 +467,19 @@ BarWidget {
 
   function isSystemProc(name) {
     var lower = String(name || "").toLowerCase()
-    return /^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|idle_inject|khugepaged|watchdog|jbd2|nvme|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|quickshell|xwayland|seatd|logind|agetty|sshd|crond|sddm|gdm|xdg-|dconf|gvfs|at-spi|gnome-keyring|fcitx|ibus|mako|dunst|swaybg|wl-paste|wl-copy)/.test(lower)
+    return /^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|idle_inject|khugepaged|watchdog|jbd2|nvme|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|hyprpaper|quickshell|xwayland|omarchy-|uwsm|waybar|awww|swww|swaybg|rofi|wofi|seatd|logind|agetty|sshd|crond|sddm|gdm|xdg-|dconf|gvfs|at-spi|gnome-keyring|fcitx|ibus|mako|dunst|wl-paste|wl-copy)/.test(lower)
   }
 
-  function resolveAppMeta(rawName) {
+  function resolveAppMeta(rawName, allowHeuristic) {
     var raw = String(rawName || "").trim()
     if (!raw) return null
+    var cacheKey = (allowHeuristic ? "H:" : "S:") + raw
     var box = root._cacheBox
-    if (Object.prototype.hasOwnProperty.call(box.appMeta, raw)) return box.appMeta[raw]
+    if (Object.prototype.hasOwnProperty.call(box.appMeta, cacheKey)) return box.appMeta[cacheKey]
 
     var lower = raw.toLowerCase()
-    if (root.isSystemProc(lower)) {
-      box.appMeta[raw] = null
+    if (root.isSystemProc(lower) || (!allowHeuristic && root.isWrapperBin(lower))) {
+      box.appMeta[cacheKey] = null
       return null
     }
     if (!box.meta) box.meta = root.buildDesktopMetaIndex()
@@ -470,30 +489,32 @@ BarWidget {
 
     var candidates = [raw, lower]
     if (root._procAliases[lower]) candidates.push(root._procAliases[lower])
-    if (base && base !== lower) candidates.push(base)
-    if (firstTok && firstTok !== base && firstTok !== lower) candidates.push(firstTok)
+    if (base && base !== lower && !root.isWrapperBin(base)) candidates.push(base)
+    if (allowHeuristic && firstTok && firstTok !== base && firstTok !== lower && !root.isWrapperBin(firstTok)) candidates.push(firstTok)
 
     var hit = null
     for (var i = 0; i < candidates.length && !hit; i++) {
       var c = candidates[i]
       if (!c) continue
       var m = meta[c.toLowerCase()]
+      if (m && m.ambiguous) continue
       if (m && !m.noDisplay) { hit = m; break }
       var de = DesktopEntries.byId(c)
-      if (!de && typeof DesktopEntries.heuristicLookup === "function") de = DesktopEntries.heuristicLookup(c)
+      if (!de && allowHeuristic && typeof DesktopEntries.heuristicLookup === "function") de = DesktopEntries.heuristicLookup(c)
       if (de && de.noDisplay !== true) {
         hit = {
           id: String(de.id || "").replace(/\.desktop$/, ""),
           name: String(de.name || de.id || raw).replace(/\.desktop$/, ""),
           icon: String(de.icon || ""),
           noDisplay: false,
-          runInTerminal: de.runInTerminal === true
+          runInTerminal: de.runInTerminal === true,
+          ambiguous: false
         }
         break
       }
     }
 
-    box.appMeta[raw] = hit
+    box.appMeta[cacheKey] = hit
     return hit
   }
 
@@ -514,7 +535,7 @@ BarWidget {
     function findAppForProc(p) {
       var directWin = wins[p.pid]
       if (directWin) {
-        var wmMeta = root.resolveAppMeta(directWin.appClass) || root.resolveAppMeta(p.name)
+        var wmMeta = root.resolveAppMeta(directWin.appClass, true) || root.resolveAppMeta(p.name, false)
         var wmKey = (wmMeta && wmMeta.id) ? wmMeta.id.toLowerCase() : (directWin.appClass || p.name).toLowerCase()
         return {
           key: wmKey,
@@ -542,7 +563,7 @@ BarWidget {
         var ancFam = canonicalFamily(anc.name)
         var sameFam = (pFam && ancFam && pFam === ancFam)
         if (ancWin && (helper || sameFam)) {
-          var aMeta = root.resolveAppMeta(ancWin.appClass) || root.resolveAppMeta(anc.name)
+          var aMeta = root.resolveAppMeta(ancWin.appClass, true) || root.resolveAppMeta(anc.name, false)
           var aKey = (aMeta && aMeta.id) ? aMeta.id.toLowerCase() : (ancWin.appClass || anc.name).toLowerCase()
           return {
             key: aKey,
@@ -555,9 +576,10 @@ BarWidget {
         curPpid = String(anc.ppid || "0")
       }
 
-      // Fallback: non-terminal GUI app matched via DesktopEntries (e.g. tray apps)
-      var meta = root.resolveAppMeta(p.name)
-      if (meta && !meta.noDisplay && !meta.runInTerminal) {
+      // Fallback: strict unambiguous match for non-terminal GUI apps (never shell/launcher wrappers)
+      if (root.isSystemProc(p.name) || root.isWrapperBin(p.name)) return null
+      var meta = root.resolveAppMeta(p.name, false)
+      if (meta && !meta.ambiguous && !meta.noDisplay && !meta.runInTerminal) {
         return {
           key: meta.id ? meta.id.toLowerCase() : meta.name.toLowerCase(),
           name: meta.name || p.name,
@@ -649,8 +671,8 @@ BarWidget {
     var firstTok = base.split(/\s+/)[0] || ""
 
     var found = ""
-    // Skip expensive lookup for kernel threads
-    if (/^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|idle_inject|khugepaged|watchdog|jbd2|nvme)/.test(lower)) {
+    // Skip lookup for kernel threads, system daemons, and shell/launcher wrappers
+    if (root.isSystemProc(lower)) {
       box.icons[raw] = ""
       return ""
     }
@@ -719,7 +741,7 @@ BarWidget {
     var lower = String(procName || "").toLowerCase()
     if (/^(bash|zsh|fish|sh|dash|ash|tmux|screen|kitty|alacritty|foot|ghostty|wezterm|nvim|vim|btop|htop|top|ssh|sudo|git|cargo|node|python|ruby|go|make|rg|fzf)/.test(lower))
       return "\u{F018D}" // terminal
-    if (/^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|quickshell|xwayland|seatd|logind)/.test(lower))
+    if (/^(kworker|ksoftirqd|kswapd|migration|rcu_|irq\/|cpuhp|systemd|dbus|udev|polkit|wpa_|networkmanager|iwd|bluetoothd|pipewire|wireplumber|pulseaudio|hyprland|hyprpaper|quickshell|xwayland|omarchy-|uwsm|waybar|awww|swww|swaybg|seatd|logind)/.test(lower))
       return "\u{F0493}" // cog
     return "\u{F01BC}" // cube / generic process
   }
