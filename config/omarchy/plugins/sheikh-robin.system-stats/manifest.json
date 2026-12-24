@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "user.system-stats",
+  "id": "sheikh-robin.system-stats",
   "name": "System Stats",
   "version": "1.0.0",
-  "author": "user",
+  "author": "Sheikh Robin",
   "description": "CPU, CPU temperature, GPU, and network speed in the bar",
   "kinds": [
     "bar-widget"

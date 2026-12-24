@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Helper CLI for user.calendar-panel: local ICS events and local tasks."""
+"""Helper CLI for sheikh-robin.calendar-panel: local ICS events and local tasks."""
 
 import fcntl
 import json
@@ -69,7 +69,7 @@ def ensure_ics_skeleton(path: str) -> str:
     return (
         "BEGIN:VCALENDAR\r\n"
         "VERSION:2.0\r\n"
-        "PRODID:-//Omarchy//user.calendar-panel//EN\r\n"
+        "PRODID:-//Omarchy//sheikh-robin.calendar-panel//EN\r\n"
         "CALSCALE:GREGORIAN\r\n"
         "END:VCALENDAR\r\n"
     )

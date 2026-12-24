@@ -751,7 +751,7 @@ def toggle_nightlight():
 
 def capture_snip():
     try:
-        _run_cmd(["omarchy-shell", "user.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _run_cmd(["omarchy-shell", "sheikh-robin.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.Popen(["sh", "-c", "sleep 0.3; exec omarchy capture screenshot smart copy"],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("snip-started")
@@ -760,7 +760,7 @@ def capture_snip():
 
 def open_clipboard():
     try:
-        _run_cmd(["omarchy-shell", "user.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _run_cmd(["omarchy-shell", "sheikh-robin.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.Popen(["sh", "-c", "sleep 0.2; exec omarchy-shell shell summon omarchy.clipboard"],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("clipboard-opened")
@@ -949,7 +949,7 @@ def copy_code(key, clear_after_sec=30):
 
 
 def _close_panel():
-    _run_cmd(["omarchy-shell", "user.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _run_cmd(["omarchy-shell", "sheikh-robin.notification-center", "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def run_action(key, action_id=""):

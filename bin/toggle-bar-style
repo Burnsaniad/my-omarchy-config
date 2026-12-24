@@ -24,14 +24,14 @@ update_config() {
   tmp=""
 }
 
-if [[ "$current_bar" == "user.custom-bar" ]]; then
+if [[ "$current_bar" == "sheikh-robin.custom-bar" ]]; then
   # Switch to stock bar
   update_config 'del(.bar.id)'
   label="Active: Stock Omarchy Bar"
   echo "Switched to stock Omarchy bar"
 else
   # Switch to new custom bar
-  update_config '.bar.id = "user.custom-bar"'
+  update_config '.bar.id = "sheikh-robin.custom-bar"'
   label="Active: Custom Floating Bar"
   echo "Switched to custom Floating Bar"
 fi

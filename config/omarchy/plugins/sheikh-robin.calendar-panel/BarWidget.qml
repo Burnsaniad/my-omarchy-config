@@ -9,7 +9,7 @@ import "CalendarModel.js" as Model
 
 BarWidget {
   id: root
-  moduleName: "user.calendar-panel"
+  moduleName: "sheikh-robin.calendar-panel"
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (home + "/.local/state")
@@ -35,7 +35,7 @@ BarWidget {
 
   FileView {
     id: settingsWatcher
-    path: root.home + "/.config/omarchy/plugins/user.calendar-panel/settings.json"
+    path: root.home + "/.config/omarchy/plugins/sheikh-robin.calendar-panel/settings.json"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
@@ -119,7 +119,7 @@ BarWidget {
       return
     }
     if (dndProcess.running) return
-    var manageScript = root.home + "/.config/omarchy/plugins/user.notification-center/manage.py"
+    var manageScript = root.home + "/.config/omarchy/plugins/sheikh-robin.notification-center/manage.py"
     dndProcess.command = ["python3", manageScript, "toggle-dnd"]
     dndProcess.running = true
     root.dndActive = !root.dndActive
@@ -155,7 +155,7 @@ BarWidget {
   }
 
   ShellIpc {
-    target: "user.calendar-panel"
+    target: "sheikh-robin.calendar-panel"
 
     function toggle(): void { root.toggle(null) }
     function open(): void { root.open(null) }

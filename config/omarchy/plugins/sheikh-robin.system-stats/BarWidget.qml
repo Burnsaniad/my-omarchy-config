@@ -8,7 +8,7 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "user.system-stats"
+  moduleName: "sheikh-robin.system-stats"
 
   readonly property string barFont: bar ? bar.fontFamily : Style.font.family
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
@@ -267,7 +267,7 @@ BarWidget {
 
     if (root.bar) {
       var arg = isJson ? (Util.shellQuote(JSON.stringify(value)) + " --json") : Util.shellQuote(String(value))
-      root.bar.run("omarchy bar set user.system-stats " + Util.shellQuote(key) + " " + arg)
+      root.bar.run("omarchy bar set sheikh-robin.system-stats " + Util.shellQuote(key) + " " + arg)
     }
   }
 

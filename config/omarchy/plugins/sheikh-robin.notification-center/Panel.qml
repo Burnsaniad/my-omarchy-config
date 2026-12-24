@@ -10,8 +10,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "user.notification-center"
-  ipcTarget: "user.notification-center"
+  moduleName: "sheikh-robin.notification-center"
+  ipcTarget: "sheikh-robin.notification-center"
   manageIpc: true
 
   property var notifications: []

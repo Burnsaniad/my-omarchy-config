@@ -11,7 +11,7 @@ Designed for effortless restoration whenever you reinstall Omarchy or set up a n
 Clone the repository and run `install.sh`:
 
 ```bash
-git clone https://github.com/shrobin13/my-env.git ~/Work/my-config
+git clone https://github.com/Burnsaniad/my-omarchy-config.git ~/Work/my-config
 cd ~/Work/my-config
 ./install.sh
 ```
@@ -51,9 +51,9 @@ my-config/
 | [`config/omarchy/plugins/rafi.*/`](config/omarchy/plugins/) | `~/.config/omarchy/plugins/rafi.*/` | Rafi-Sama bar widgets: notes, update center, system monitor, notifications center, keyboard layout, display, power, WARP |
 | [`config/omarchy/plugins/io.github.rafi-sama.*/`](config/omarchy/plugins/) | `~/.config/omarchy/plugins/io.github.rafi-sama.*/` | Sleep Doctor and Audio Priority plugins |
 | [`config/omarchy/hooks/post-update.d/update-center-refresh.hook`](config/omarchy/hooks/post-update.d/update-center-refresh.hook) | `~/.config/omarchy/hooks/post-update.d/update-center-refresh.hook` | Refreshes Update Center after `omarchy-update` |
-| [`config/omarchy/plugins/user.calendar-panel/`](config/omarchy/plugins/user.calendar-panel/) | `~/.config/omarchy/plugins/user.calendar-panel/` | Calendar popup panel with month grid, agenda, timer, and focus |
-| [`config/omarchy/plugins/user.notification-center/`](config/omarchy/plugins/user.notification-center/) | `~/.config/omarchy/plugins/user.notification-center/` | SwayNC-inspired Notification Center & Quick Controls shell plugin |
-| [`config/omarchy/plugins/user.system-stats/`](config/omarchy/plugins/user.system-stats/) | `~/.config/omarchy/plugins/user.system-stats/` | Live CPU, GPU, memory, temp, and network bar widget |
+| [`config/omarchy/plugins/sheikh-robin.calendar-panel/`](config/omarchy/plugins/sheikh-robin.calendar-panel/) | `~/.config/omarchy/plugins/sheikh-robin.calendar-panel/` | Calendar popup panel with month grid, agenda, timer, and focus |
+| [`config/omarchy/plugins/sheikh-robin.notification-center/`](config/omarchy/plugins/sheikh-robin.notification-center/) | `~/.config/omarchy/plugins/sheikh-robin.notification-center/` | SwayNC-inspired Notification Center & Quick Controls shell plugin |
+| [`config/omarchy/plugins/sheikh-robin.system-stats/`](config/omarchy/plugins/sheikh-robin.system-stats/) | `~/.config/omarchy/plugins/sheikh-robin.system-stats/` | Live CPU, GPU, memory, temp, and network bar widget |
 | [`config/omarchy/plugins/io.github.shrobin13.global-window-tree/`](config/omarchy/plugins/io.github.shrobin13.global-window-tree/) | `~/.config/omarchy/plugins/io.github.shrobin13.global-window-tree/` | Keyboard-driven cross-monitor window tree overlay |
 | [`config/xdg-terminals.list`](config/xdg-terminals.list) | `~/.config/xdg-terminals.list` | Default XDG terminal emulator preference (`kitty.desktop`) |
 | [`bin/download`](bin/download) | `~/.local/bin/download` | High-performance `yt-dlp` frontend CLI utility |
@@ -84,7 +84,7 @@ sudo pacman -S --needed zsh fzf bat eza fd ripgrep zoxide mise fastfetch yt-dlp 
 
 ---
 
-## 📅 Shell Plugin: `user.calendar-panel`
+## 📅 Shell Plugin: `sheikh-robin.calendar-panel`
 
 A redesign of the Omarchy top bar and calendar popup panel following the dark green monospace aesthetic.
 
@@ -92,7 +92,7 @@ A redesign of the Omarchy top bar and calendar popup panel following the dark gr
 - **Top Bar**: Three floating groups inset ~10px from edges and ~5px from the top (thinner 30px height, crisp 2px max radius):
   - **Left Group**: Omarchy menu launcher button and workspace pills 1–5 with active accent fill, occupied, and dim empty states (scroll switches workspaces).
   - **Center Group**: Accent border `#5fbf93`, system indicators (`omarchy.indicators`), calendar icon, formatted date ("Thu 26 Nov"), bold time ("5:36 PM"), live countdown timer badge, click-to-toggle calendar panel, and status modules (`omarchy.elsewhen`, `omarchy.weather`, `omarchy.system-update`).
-  - **Right Group**: System tray (`omarchy.tray` with Superwhisper), keyboard layout (`omarchy.keyboard-layout`), Omarchy agents (`omarchy.agents`), Bluetooth (`omarchy.bluetooth`), Wi-Fi (`omarchy.network`), Pipewire audio (`omarchy.audio`), monitor brightness (`omarchy.monitor`), 22x10 outlined battery gauge with proportional fill + percentage, Power menu (`omarchy.power`), and SwayNC Notification Center (`user.notification-center`). All with full interactive popup panels.
+  - **Right Group**: System tray (`omarchy.tray` with Superwhisper), keyboard layout (`omarchy.keyboard-layout`), Omarchy agents (`omarchy.agents`), Bluetooth (`omarchy.bluetooth`), Wi-Fi (`omarchy.network`), Pipewire audio (`omarchy.audio`), monitor brightness (`omarchy.monitor`), 22x10 outlined battery gauge with proportional fill + percentage, Power menu (`omarchy.power`), and SwayNC Notification Center (`sheikh-robin.notification-center`). All with full interactive popup panels.
 - **Calendar Panel**: 880px wide popup centered under the clock (2px max radius):
   - Header with calendar icon, "THURSDAY · WEEK 48", big date "November 26", navigation (`‹`, `Today`, `›`), sync (`↻`), and settings (`⚙`).
   - Dynamic year progress bar with live day-of-year and remaining days counter (`Day 330 · 35 left`).
@@ -101,12 +101,12 @@ A redesign of the Omarchy top bar and calendar popup panel following the dark gr
   - Keyboard accessible: `←`/`→` month, `T` today, `N` new event, `Esc` close, click-outside dismissal.
 
 ### Keybindings & Bar Cycling
-- **`SUPER + ALT + C`**: Toggle calendar panel (`omarchy-shell -q user.calendar-panel toggle`).
+- **`SUPER + ALT + C`**: Toggle calendar panel (`omarchy-shell -q sheikh-robin.calendar-panel toggle`).
 - **`SUPER + ALT + B`**: Cycle bar style between custom Calendar Panel bar and stock Omarchy bar (`toggle-bar-style`).
 - **Left Panel Button (`⇄`)**: Click the small cycle button next to the menu icon on the left panel to instantly switch between the custom bar and the stock bar.
 
 ### Settings (`settings.json`)
-Located at `~/.config/omarchy/plugins/user.calendar-panel/settings.json`:
+Located at `~/.config/omarchy/plugins/sheikh-robin.calendar-panel/settings.json`:
 ```json
 {
   "weekStartDay": "sunday",
@@ -122,11 +122,11 @@ To sync Google Calendar directly from the UI, click **`⚙`** in the panel heade
 ### Enabling and Reloading
 - **Enable as active bar**:
   ```bash
-  omarchy plugin enable user.calendar-panel
+  omarchy plugin enable sheikh-robin.calendar-panel
   ```
 - **Disable (return to stock bar)**:
   ```bash
-  omarchy plugin disable user.calendar-panel
+  omarchy plugin disable sheikh-robin.calendar-panel
   ```
 - **Reload shell**:
   ```bash

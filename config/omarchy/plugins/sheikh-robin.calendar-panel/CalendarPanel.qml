@@ -22,7 +22,7 @@ PanelWindow {
   readonly property string home: Quickshell.env("HOME")
   readonly property string dataHome: Quickshell.env("XDG_DATA_HOME") || (home + "/.local/share")
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (home + "/.local/state")
-  readonly property string pluginDir: home + "/.config/omarchy/plugins/user.calendar-panel"
+  readonly property string pluginDir: home + "/.config/omarchy/plugins/sheikh-robin.calendar-panel"
   readonly property string manageScript: pluginDir + "/manage.py"
   readonly property string settingsFilePath: pluginDir + "/settings.json"
   readonly property string defaultLocalIcsPath: dataHome + "/omarchy/calendar/events.ics"

@@ -46,7 +46,7 @@
           "groupProcesses": true,
           "popupPosition": "anchored",
           "processCount": 5,
-          "processSort": "cpu",
+          "processSort": "ram",
           "refreshIntervalSec": 5,
           "showCores": true,
           "showCpu": true,

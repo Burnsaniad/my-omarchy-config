@@ -70,7 +70,7 @@ o.bind("SUPER + SHIFT + V", "Window tree",
 -- CALENDAR PANEL & TOP BAR
 -- =========================================================
 o.bind("SUPER + ALT + C", "Toggle calendar panel",
-  "omarchy-shell -q user.calendar-panel toggle")
+  "omarchy-shell -q sheikh-robin.calendar-panel toggle")
 o.bind("SUPER + ALT + B", "Toggle bar style (custom / stock)",
   "toggle-bar-style")
 

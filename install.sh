@@ -225,9 +225,9 @@ install_item() {
 }
 
 # Remove stale broken plugin symlink if present
-if [[ -L "$HOME/.config/omarchy/plugins/user.custom-bar" && ! -e "$HOME/.config/omarchy/plugins/user.custom-bar" ]]; then
-  rm -f "$HOME/.config/omarchy/plugins/user.custom-bar"
-  info "Removed stale symlink: $HOME/.config/omarchy/plugins/user.custom-bar"
+if [[ -L "$HOME/.config/omarchy/plugins/sheikh-robin.custom-bar" && ! -e "$HOME/.config/omarchy/plugins/sheikh-robin.custom-bar" ]]; then
+  rm -f "$HOME/.config/omarchy/plugins/sheikh-robin.custom-bar"
+  info "Removed stale symlink: $HOME/.config/omarchy/plugins/sheikh-robin.custom-bar"
 fi
 
 # 2. Shell & prompt
@@ -274,9 +274,9 @@ OMARCHY_PLUGINS=(
   "rafi.system-monitor"
   "rafi.update-center"
   "rafi.warp"
-  "user.calendar-panel"
-  "user.notification-center"
-  "user.system-stats"
+  "sheikh-robin.calendar-panel"
+  "sheikh-robin.notification-center"
+  "sheikh-robin.system-stats"
 )
 
 for plugin in "${OMARCHY_PLUGINS[@]}"; do

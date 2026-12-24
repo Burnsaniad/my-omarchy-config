@@ -1,4 +1,4 @@
-// Pure JavaScript calendar & agenda math model for user.calendar-panel
+// Pure JavaScript calendar & agenda math model for sheikh-robin.calendar-panel
 // Designed to be Qt-, locale-, and Node-compatible for testing and production.
 
 var MS_PER_DAY = 86400000;

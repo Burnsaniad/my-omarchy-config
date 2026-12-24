@@ -4,7 +4,7 @@
 [![Author](https://img.shields.io/badge/Author-Sheikh%20Robin-informational.svg)](https://github.com/shrobin13)
 [![GitHub](https://img.shields.io/badge/GitHub-shrobin13-lightgrey.svg)](https://github.com/shrobin13)
 
-**Notification Center** (`user.notification-center`) is a feature-packed, SwayNC-inspired notification hub and quick settings control panel designed specifically for the [Omarchy](https://omarchy.org/) desktop shell (`omarchy-shell`).
+**Notification Center** (`sheikh-robin.notification-center`) is a feature-packed, SwayNC-inspired notification hub and quick settings control panel designed specifically for the [Omarchy](https://omarchy.org/) desktop shell (`omarchy-shell`).
 
 <p align="center">
   <img src="assets/preview.png" alt="Notification Center Preview" width="850">
@@ -63,9 +63,9 @@ Written in QML and JavaScript using Quickshell and Omarchy's UI kit (`qs.Commons
 Clone or place the plugin directory into your Omarchy plugins folder:
 
 ```bash
-# Clone into ~/.config/omarchy/plugins/user.notification-center
+# Clone into ~/.config/omarchy/plugins/sheikh-robin.notification-center
 git clone https://github.com/shrobin13/omarchy-notification-center.git \
-  ~/.config/omarchy/plugins/user.notification-center
+  ~/.config/omarchy/plugins/sheikh-robin.notification-center
 
 # Rescan plugins in the running Omarchy shell
 omarchy-shell shell rescanPlugins
@@ -76,13 +76,13 @@ omarchy-shell shell rescanPlugins
 Enable the widget in your status bar (defaults to the `right` bar section):
 
 ```bash
-omarchy plugin enable user.notification-center --section right
+omarchy plugin enable sheikh-robin.notification-center --section right
 ```
 
 Alternatively, pick your preferred section (`left`, `centerBegin`, `centerEnd`, `tray`, or `right`):
 
 ```bash
-omarchy bar move user.notification-center --section right
+omarchy bar move sheikh-robin.notification-center --section right
 ```
 
 ---
@@ -96,7 +96,7 @@ Add a global keyboard shortcut to toggle the notification center in `~/.config/h
 ```lua
 -- Toggle Notification Center (e.g. Super + N)
 o.bind("SUPER + N", "Notification Center",
-  "omarchy-shell -q shell toggle user.notification-center")
+  "omarchy-shell -q shell toggle sheikh-robin.notification-center")
 ```
 
 Reload Hyprland bindings to apply:
@@ -114,7 +114,7 @@ You can also place the widget directly in `~/.config/omarchy/shell.json`:
   "bar": {
     "layout": {
       "right": [
-        "user.notification-center",
+        "sheikh-robin.notification-center",
         "omarchy.power",
         "omarchy.clock"
       ]
@@ -131,7 +131,7 @@ The companion script `manage.py` provides standalone CLI access to notification 
 
 ```bash
 # Navigate to the plugin directory
-cd ~/.config/omarchy/plugins/user.notification-center
+cd ~/.config/omarchy/plugins/sheikh-robin.notification-center
 
 # Send a test notification to verify integration
 python3 manage.py send-test
@@ -197,7 +197,7 @@ python3 manage.py clear --all
 ## Directory Structure
 
 ```
-user.notification-center/
+sheikh-robin.notification-center/
 ├── assets/
 │   └── preview.png            # Plugin screenshot / preview
 ├── manifest.json              # Plugin manifest (bar-widget entry point & schema)
@@ -222,17 +222,17 @@ user.notification-center/
 Validate against the Omarchy shell manifest specification:
 
 ```bash
-omarchy plugin validate ~/.config/omarchy/plugins/user.notification-center
+omarchy plugin validate ~/.config/omarchy/plugins/sheikh-robin.notification-center
 ```
 
 Run automated unit tests:
 
 ```bash
 # Test Python manage backend
-python3 ~/.config/omarchy/plugins/user.notification-center/tests/test_manage.py
+python3 ~/.config/omarchy/plugins/sheikh-robin.notification-center/tests/test_manage.py
 
 # Test JavaScript data filtering & state logic
-node ~/.config/omarchy/plugins/user.notification-center/tests/test_model.js
+node ~/.config/omarchy/plugins/sheikh-robin.notification-center/tests/test_model.js
 ```
 
 ---

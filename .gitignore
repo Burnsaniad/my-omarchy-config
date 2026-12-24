@@ -7,3 +7,5 @@ tools/*/build/
 *.bak
 tools/chgh/chgh
 .vscode/
+
+plugins/*/build/
