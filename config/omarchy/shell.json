@@ -1,20 +1,35 @@
 {
   "bar": {
-    "background": "opaque",
+    "background": "none",
     "layout": {
       "center": [
         {
-          "format": "dddd h:mm:ss AP",
+          "format": "ddd d MMM h:mm AP",
           "formatAlt": "d MMMM 'W'ww yyyy",
           "id": "omarchy.clock",
-          "verticalFormat": "HH\n—\nmm",
-          "weekStartDay": "monday"
+          "verticalFormat": "HH\n—\nmm"
         }
       ],
-      "centerBegin": [],
+      "centerBegin": [
+        {
+          "id": "omarchy.indicators",
+          "items": [
+            "PasswordlessSudo",
+            "PasswordlessLogin",
+            "ScreenRecording",
+            "RemoteSession",
+            "Reminder",
+            "NightLight",
+            "StayAwake"
+          ]
+        }
+      ],
       "centerEnd": [
         {
-          "id": "omarchy.system-update"
+          "id": "rafi.notes"
+        },
+        {
+          "id": "rafi.update-center"
         }
       ],
       "left": [
@@ -25,43 +40,37 @@
           "id": "omarchy.workspaces"
         },
         {
-          "accentColor": "#e08a4a",
-          "defaultTab": "cpu",
-          "id": "user.system-stats",
-          "netBits": false,
-          "pollMs": 2000,
-          "procCount": 5,
+          "id": "rafi.system-monitor",
+          "accentPreset": "orange",
+          "density": "compact",
+          "groupProcesses": true,
+          "popupPosition": "anchored",
+          "processCount": 5,
+          "processSort": "cpu",
+          "refreshIntervalSec": 5,
+          "showCores": true,
           "showCpu": true,
-          "showDn": true,
           "showGpu": true,
-          "showMem": true,
-          "showTemp": true,
-          "showUp": true,
-          "tempUnit": "C",
-          "compact": true
+          "showNetUp": true,
+          "showNetwork": true,
+          "showProcesses": true,
+          "showThermals": true
         }
       ],
       "right": [
         {
-          "id": "omarchy.indicators"
+          "id": "omarchy.tray",
+          "pinned": [],
+          "hidden": []
         },
         {
-          "id": "omarchy.tray"
+          "id": "omarchy.camera"
         },
         {
-          "id": "io.github.rafi-sama.audio-priority"
+          "id": "rafi.keyboard-layout"
         },
         {
-          "id": "io.github.rafi-sama.sleep-doctor"
-        },
-        {
-          "id": "io.github.charismapribadi.sticky-notes"
-        },
-        {
-          "id": "omarchy.monitor"
-        },
-        {
-          "id": "omarchy.audio"
+          "id": "omarchy.agents"
         },
         {
           "id": "omarchy.bluetooth"
@@ -70,46 +79,45 @@
           "id": "omarchy.network"
         },
         {
-          "id": "omarchy.camera"
-        },
-        {
-          "id": "omarchy.power",
-          "showPercentage": true
-        },
-        {
-          "id": "user.notification-center"
-        },
-        {
           "id": "omarchy.mv7plus"
+        },
+        {
+          "id": "omarchy.audio"
+        },
+        {
+          "id": "rafi.monitor"
+        },
+        {
+          "id": "rafi.notifications-center"
+        },
+        {
+          "id": "rafi.power",
+          "showPercentage": false
         }
       ],
       "tray": [
         {
-          "id": "omarchy.keyboard-layout"
+          "id": "rafi.warp"
         },
         {
-          "id": "io.github.twiking.omacontrol"
+          "id": "superwhisper.panel"
         },
         {
-          "id": "omarchy.agents"
+          "id": "io.github.rafi-sama.sleep-doctor"
+        },
+        {
+          "id": "io.github.rafi-sama.audio-priority"
+        },
+        {
+          "id": "io.github.twiking.omacontrol",
+          "showActiveSwitchCount": false
         }
       ]
     },
     "position": "top"
   },
   "dock": {
-    "background": "auto",
-    "pinned": [
-      "Game Vibes",
-      "omarchy-browser",
-      "omarchy-terminal",
-      "folio",
-      "omacalc",
-      "omawrite",
-      "cliamp",
-      "omarchy-agent"
-    ],
-    "position": "bottom"
+    "visibility": "hidden"
   },
   "idle": {
     "lock": 300,

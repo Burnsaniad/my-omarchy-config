@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "rafi.notes",
+  "name": "Notes",
+  "version": "1.0.0",
+  "author": "Rafi",
+  "license": "MIT",
+  "description": "AI-friendly Markdown sticky notes: a command line and an agent skill let your coding agent add, search and update them. Checklists, key bindings and your own colors. Notes are saved to ~/.local/share/omarchy-notes/notes.json.",
+  "kinds": [
+    "bar-widget",
+    "service"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "Notes",
+    "description": "AI-friendly Markdown sticky notes, with a command line and an agent skill.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "left",
+    "defaults": {
+      "palette": "pastel",
+      "colors": {},
+      "defaultColor": "auto",
+      "singleColor": false,
+      "fontFamily": "",
+      "fontSize": 0,
+      "markdown": true,
+      "cornerRadius": 14,
+      "shadow": 0.18,
+      "backdrop": 0.72,
+      "prefix": "ctrl+space"
+    },
+    "schema": [
+      {
+        "key": "palette",
+        "type": "string",
+        "label": "Palette",
+        "description": "Preset of note colors: pastel, paper, vivid or dusk.",
+        "defaultValue": "pastel"
+      },
+      {
+        "key": "colors",
+        "type": "object",
+        "label": "Changed note colors",
+        "description": "Colors changed from the preset, per place: { paper, ink }. ink may be \"auto\" to follow the paper.",
+        "defaultValue": {}
+      },
+      {
+        "key": "defaultColor",
+        "type": "string",
+        "label": "New note color",
+        "description": "Color a new note starts in: auto (the colors in turn), yellow, pink, blue, green, orange, purple, gray or charcoal.",
+        "defaultValue": "auto"
+      },
+      {
+        "key": "singleColor",
+        "type": "boolean",
+        "label": "One color for all notes",
+        "description": "Draw every note in the new note color, whatever color each was given.",
+        "defaultValue": false
+      },
+      {
+        "key": "fontFamily",
+        "type": "string",
+        "label": "Note font",
+        "description": "Font family for note text. Empty uses a sans-serif font. Code in a rendered note keeps the system monospace font.",
+        "defaultValue": ""
+      },
+      {
+        "key": "fontSize",
+        "type": "number",
+        "label": "Note text size",
+        "description": "Text size in pixels, 10 to 28. 0 is the default size.",
+        "defaultValue": 0
+      },
+      {
+        "key": "markdown",
+        "type": "boolean",
+        "label": "Render Markdown",
+        "description": "Show notes rendered. Off shows each note as the text it was typed as.",
+        "defaultValue": true
+      },
+      {
+        "key": "cornerRadius",
+        "type": "number",
+        "label": "Note corner rounding",
+        "description": "Corner radius of a note in pixels, 0 to 24. -1 follows the theme.",
+        "defaultValue": 14
+      },
+      {
+        "key": "shadow",
+        "type": "number",
+        "label": "Note shadow",
+        "description": "Strength of the shadow under a note, 0 to 0.6.",
+        "defaultValue": 0.18
+      },
+      {
+        "key": "backdrop",
+        "type": "number",
+        "label": "Board background",
+        "description": "How solid the background of the board is, 0.2 to 1. Below 1 the desktop shows through.",
+        "defaultValue": 0.72
+      },
+      {
+        "key": "prefix",
+        "type": "string",
+        "label": "Key binding prefix",
+        "description": "Key pressed before the board's key bindings, such as ctrl+space or ctrl+b. It needs ctrl or alt.",
+        "defaultValue": "ctrl+space"
+      }
+    ]
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "title": "Audio Priority",
+  "automatic": "Switching automatically",
+  "paused": "Paused, nothing is switched",
+  "pause": "Pause automatic switching",
+  "resume": "Resume automatic switching",
+
+  "tooltip.output": "Output: %1",
+  "tooltip.multi": "Output: %1 devices combined",
+  "tooltip.input": "Microphone: %1",
+  "tooltip.none": "none",
+  "tooltip.manual": "%1 (picked by hand)",
+
+  "output": "Output",
+  "input": "Microphone",
+  "bestFirst": "Best first",
+  "output.empty": "No outputs. Connect one and it appears here.",
+  "input.empty": "No microphones. Connect one and it appears here.",
+  "unavailable": "The audio server isn't answering. Still trying.",
+  "stopped": "Audio Priority isn't running. Turn the plugin off and on again.",
+
+  "manual": "You picked a device by hand",
+  "manual.end": "Use ranking",
+
+  "status.inUse": "In use",
+  "status.manual": "Picked by hand",
+  "status.connected": "Connected",
+  "status.disconnected": "Not connected",
+  "status.silenced": "Off while headphones are plugged in",
+  "status.never": "Never automatic",
+
+  "via.builtin": "Built-in",
+  "via.jack": "Headphone jack",
+  "via.usb": "USB",
+  "via.bluetooth": "Bluetooth",
+  "via.display": "Display",
+  "via.virtual": "Virtual",
+
+  "rename": "Rename (R)",
+  "rename.placeholder": "Device name",
+  "never": "Never use automatically (N)",
+  "never.undo": "Use automatically again (N)",
+  "forget": "Forget this device (X)",
+
+  "hint.rank": "Drag to rank, or Ctrl+↑ and Ctrl+↓",
+  "hint.one": "Connect another device to rank it against this one",
+  "hint.use": "Click or Enter to use one now",
+
+  "multi.title": "Multi-Output",
+  "multi.active": "Playing on %1 devices",
+  "multi.needTwo": "Connect 2+ outputs to combine",
+  "multi.pick": "Pick 2+ outputs to play together",
+  "multi.allBluetooth": "All Bluetooth",
+  "multi.off": "Turn off",
+  "multi.hint": "Left-click icon for priority · Right-click for multi-output"
+}

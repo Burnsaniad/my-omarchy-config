@@ -39,13 +39,18 @@ my-config/
 | [`shell/.zshrc`](shell/.zshrc) | `~/.zshrc` | Cleaned, optimized Zsh configuration (Zinit, plugins, aliases, prompt) |
 | [`shell/.p10k.zsh`](shell/.p10k.zsh) | `~/.p10k.zsh` | Powerlevel10k theme configuration |
 | [`shell/zfunc/_download`](shell/zfunc/_download) | `~/.zfunc/_download` | Autoloaded Zsh completions for `download` |
+| [`config/fcitx5/profile`](config/fcitx5/profile) | `~/.config/fcitx5/profile` | Fcitx5 input group with English (US) and OpenBangla Bengali; `SUPER + I` switches and the bar shows EN/BN |
 | [`config/git/config`](config/git/config) | `~/.config/git/config` | Git aliases, diff, rebase, and rerere defaults |
 | [`config/hypr/`](config/hypr/) | `~/.config/hypr/` | Omarchy Hyprland Lua config (bindings, monitors, look & feel, inputs, zoom) |
 | [`config/kitty/kitty.conf`](config/kitty/kitty.conf) | `~/.config/kitty/kitty.conf` | Kitty terminal font, padding, and cursor trail |
 | [`config/mimeapps.list`](config/mimeapps.list) | `~/.config/mimeapps.list` | Default MIME/URI handlers (browser, editor, etc.) |
 | [`config/mise/config.toml`](config/mise/config.toml) | `~/.config/mise/config.toml` | Mise global toolchains (`biome`, `go`, `node`, `opencode`) |
 | [`config/nvim/lazyvim.json`](config/nvim/lazyvim.json) | `~/.config/nvim/lazyvim.json` | LazyVim enabled extras |
-| [`config/omarchy/shell.json`](config/omarchy/shell.json) | `~/.config/omarchy/shell.json` | Omarchy bar layout, dock pins, idle timers, and enabled plugins |
+| [`config/omarchy/shell.json`](config/omarchy/shell.json) | `~/.config/omarchy/shell.json` | Bar layout, dock pins, idle timers, and enabled plugins (from [Rafi-Sama/dotenv](https://github.com/Rafi-Sama/dotenv)) |
+| [`config/omarchy/shell.toml`](config/omarchy/shell.toml) | `~/.config/omarchy/shell.toml` | Shell font settings |
+| [`config/omarchy/plugins/rafi.*/`](config/omarchy/plugins/) | `~/.config/omarchy/plugins/rafi.*/` | Rafi-Sama bar widgets: notes, update center, system monitor, notifications center, keyboard layout, display, power, WARP |
+| [`config/omarchy/plugins/io.github.rafi-sama.*/`](config/omarchy/plugins/) | `~/.config/omarchy/plugins/io.github.rafi-sama.*/` | Sleep Doctor and Audio Priority plugins |
+| [`config/omarchy/hooks/post-update.d/update-center-refresh.hook`](config/omarchy/hooks/post-update.d/update-center-refresh.hook) | `~/.config/omarchy/hooks/post-update.d/update-center-refresh.hook` | Refreshes Update Center after `omarchy-update` |
 | [`config/omarchy/plugins/user.calendar-panel/`](config/omarchy/plugins/user.calendar-panel/) | `~/.config/omarchy/plugins/user.calendar-panel/` | Calendar popup panel with month grid, agenda, timer, and focus |
 | [`config/omarchy/plugins/user.notification-center/`](config/omarchy/plugins/user.notification-center/) | `~/.config/omarchy/plugins/user.notification-center/` | SwayNC-inspired Notification Center & Quick Controls shell plugin |
 | [`config/omarchy/plugins/user.system-stats/`](config/omarchy/plugins/user.system-stats/) | `~/.config/omarchy/plugins/user.system-stats/` | Live CPU, GPU, memory, temp, and network bar widget |
@@ -139,6 +144,7 @@ In-process scroll-to-zoom and click-and-drag panning for Hyprland 0.57.2+, with 
 ### Architecture & Crash-Loop Guard
 - **Detached startup loader (`hypr-zoom-load`)**: `config/hypr/zoom.lua` never calls `hl.plugin.load` or blocking subprocesses during config evaluation. Instead, it registers binds and cursor options (`cursor:zoom_detached_camera = true`, `cursor:zoom_disable_aa = false`) and launches `~/.local/bin/hypr-zoom-load` once on `hyprland.start`.
 - **Safe loading**: `hypr-zoom-load` acquires an `flock`, waits ~1.5s for config evaluation to settle, checks that `hypr-zoom-pan.so` exists and matches the running Hyprland commit hash (`HYPRLAND_INSTANCE_SIGNATURE`), verifies `hypr-zoom-pan` is not already in `hyprctl plugin list`, and loads it via `timeout 5 hyprctl plugin load`.
+- **Lazy activation**: `hypr-zoom in|out|reset|set` loads the plugin on first use when it matches the running commit, so zoom works immediately after an install, rebuild, or config reload — no logout needed. `install.sh` also reloads the config and runs the loader right after building.
 - **Crash-loop sentinel**: Before calling `hyprctl plugin load`, `hypr-zoom-load` writes `$XDG_RUNTIME_DIR/hypr-zoom-pan.sentinel` and removes it only after both `plugin load` and `hyprctl zoom_pan status` succeed. If the sentinel exists on the next login, loading is skipped with a `"Zoom plugin disabled after failed load"` notification until cleared with `hypr-zoom enable` or `hypr-zoom-rebuild`.
 - **Timeouts**: All `hyprctl` calls in `hypr-zoom`, `hypr-zoom-load`, `hypr-zoom-rebuild`, and `hypr-zoom-uninstall` use `timeout 5` so `hypr-zoom kill` and CLI commands never hang if IPC is unresponsive.
 

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "rafi.system-monitor",
+  "name": "System Monitor",
+  "version": "1.0.0",
+  "author": "Rafi",
+  "description": "Compact bar telemetry and full hardware system dashboard.",
+  "kinds": ["bar-widget"],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "System Monitor",
+    "description": "GPU, CPU, temperature, RAM, disk, network, and top processes.",
+    "category": "System",
+    "aliases": ["sysmon", "system-monitor", "system-stats"],
+    "allowMultiple": false,
+    "defaultSection": "left",
+    "defaults": {
+      "showCpu": true,
+      "showTemp": true,
+      "showRam": true,
+      "showGpu": true,
+      "showNetDown": true,
+      "showNetUp": false,
+      "showCores": true,
+      "showThermals": true,
+      "showNetwork": true,
+      "showProcesses": true,
+      "refreshIntervalSec": 1,
+      "tempUnit": "C",
+      "netUnit": "bytes",
+      "processSort": "cpu",
+      "groupProcesses": true,
+      "processCount": 5,
+      "accentPreset": "orange"
+    },
+    "schema": [
+      { "key": "showCpu", "type": "boolean", "label": "Show CPU load in bar", "defaultValue": true },
+      { "key": "showTemp", "type": "boolean", "label": "Show CPU temperature in bar", "defaultValue": true },
+      { "key": "showRam", "type": "boolean", "label": "Show Memory usage in bar", "defaultValue": true },
+      { "key": "showGpu", "type": "boolean", "label": "Show GPU load in bar", "defaultValue": true },
+      { "key": "showNetDown", "type": "boolean", "label": "Show Network download in bar", "defaultValue": true },
+      { "key": "showNetUp", "type": "boolean", "label": "Show Network upload in bar", "defaultValue": false },
+      { "key": "showCores", "type": "boolean", "label": "Show per-core bars in popup", "defaultValue": true },
+      { "key": "showThermals", "type": "boolean", "label": "Show temperatures strip in popup", "defaultValue": true },
+      { "key": "showNetwork", "type": "boolean", "label": "Show network section in popup", "defaultValue": true },
+      { "key": "showProcesses", "type": "boolean", "label": "Show top processes in popup", "defaultValue": true },
+      { "key": "tempUnit", "type": "enum", "label": "Temperature unit", "options": ["C", "F"], "defaultValue": "C" },
+      { "key": "netUnit", "type": "enum", "label": "Network units", "options": ["bytes", "bits"], "defaultValue": "bytes" },
+      { "key": "processSort", "type": "enum", "label": "Default process sort", "options": ["cpu", "ram", "gpu"], "defaultValue": "cpu" },
+      { "key": "groupProcesses", "type": "boolean", "label": "Group processes by application", "defaultValue": true },
+      { "key": "processCount", "type": "integer", "label": "Top processes shown", "min": 3, "max": 8, "step": 1, "defaultValue": 5 },
+      { "key": "accentPreset", "type": "enum", "label": "Accent color", "options": ["orange", "blue", "green", "purple", "red"], "defaultValue": "orange" }
+    ]
+  }
+}

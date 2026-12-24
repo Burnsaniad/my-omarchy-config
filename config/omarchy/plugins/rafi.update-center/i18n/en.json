@@ -1,0 +1,27 @@
+{
+  "header.title": "Update Center",
+  "header.waiting": {
+    "one": "%1 UPDATE WAITING",
+    "other": "%1 UPDATES WAITING"
+  },
+  "header.upToDate": "SYSTEM UP TO DATE",
+  "header.checking": "CHECKING FOR UPDATES...",
+  "info.lastUpdated": "Last updated",
+  "info.nextReminder": "Next check",
+  "section.pending": "PENDING",
+  "source.system": "System",
+  "source.aur": "AUR",
+  "source.mise": "mise",
+  "source.flatpak": "Flatpak",
+  "source.omarchy": "Omarchy",
+  "source.plugins": "Plugins",
+  "status.upToDate": "up to date",
+  "footer.lastChecked": "Last checked %1",
+  "footer.checking": "Checking...",
+  "footer.updateNow": "Update now",
+  "tooltip.waiting": {
+    "one": "%1 pending update",
+    "other": "%1 pending updates"
+  },
+  "tooltip.upToDate": "System is up to date"
+}

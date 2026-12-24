@@ -1,0 +1,4 @@
+#!/bin/bash
+
+# Refresh the Update Center bar widget once omarchy-update completes.
+omarchy-shell -q rafi.update-center postUpdate

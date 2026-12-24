@@ -1,0 +1,22 @@
+{
+  "title": "Cloudflare WARP",
+  "status.connected": "Connected",
+  "status.connecting": "Connecting",
+  "status.disconnected": "Disconnected",
+  "status.unregistered": "Not registered",
+  "status.unknown": "Unavailable",
+  "action.connect": "Connect",
+  "action.disconnect": "Disconnect",
+  "action.register": "Register",
+  "detail.status": "Status",
+  "detail.mode": "Mode",
+  "detail.protocol": "Protocol",
+  "detail.account": "Account",
+  "section.mode": "Operation mode",
+  "mode.warp": "WARP",
+  "mode.doh": "DoH",
+  "mode.warpDoh": "WARP + DoH",
+  "mode.tunnelOnly": "Tunnel only",
+  "hint.quickToggle": "Left-click: panel • Right-click: quick toggle",
+  "tooltip.state": "Cloudflare WARP: %1 (%2)"
+}

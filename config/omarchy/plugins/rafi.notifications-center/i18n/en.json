@@ -1,0 +1,19 @@
+{
+  "header.title": "NOTIFICATIONS",
+  "header.clear": "Clear",
+  "header.searchPlaceholder": "Filter notifications...",
+  "muted.title": "MUTED SENDERS",
+  "muted.empty": "No muted senders",
+  "muted.unmute": "Unmute",
+  "muted.unmuteAll": "Unmute all",
+  "muted.tooltip": "Muted senders",
+  "muted.muteSender": "Mute sender",
+  "group.today": "TODAY",
+  "group.yesterday": "YESTERDAY",
+  "time.now": "now",
+  "time.minutesAgo": "%1m",
+  "empty.none": "No notifications",
+  "empty.noMatches": "No matching notifications",
+  "tooltip.normal": "Notifications",
+  "tooltip.dnd": "Notifications (Do Not Disturb)"
+}

@@ -244,6 +244,7 @@ done
 
 # 3. XDG configs
 CONFIG_LINKS=(
+  "config/fcitx5/profile:$HOME/.config/fcitx5/profile"
   "config/git/config:$HOME/.config/git/config"
   "config/hypr:$HOME/.config/hypr"
   "config/kitty/kitty.conf:$HOME/.config/kitty/kitty.conf"
@@ -251,6 +252,7 @@ CONFIG_LINKS=(
   "config/mise/config.toml:$HOME/.config/mise/config.toml"
   "config/nvim/lazyvim.json:$HOME/.config/nvim/lazyvim.json"
   "config/omarchy/shell.json:$HOME/.config/omarchy/shell.json"
+  "config/omarchy/shell.toml:$HOME/.config/omarchy/shell.toml"
   "config/xdg-terminals.list:$HOME/.config/xdg-terminals.list"
 )
 
@@ -261,7 +263,17 @@ done
 
 # 4. Omarchy plugins
 OMARCHY_PLUGINS=(
+  "io.github.rafi-sama.audio-priority"
+  "io.github.rafi-sama.sleep-doctor"
   "io.github.shrobin13.global-window-tree"
+  "rafi.keyboard-layout"
+  "rafi.monitor"
+  "rafi.notes"
+  "rafi.notifications-center"
+  "rafi.power"
+  "rafi.system-monitor"
+  "rafi.update-center"
+  "rafi.warp"
   "user.calendar-panel"
   "user.notification-center"
   "user.system-stats"
@@ -274,6 +286,15 @@ for plugin in "${OMARCHY_PLUGINS[@]}"; do
   if [[ -f "$src/manage.py" ]]; then
     chmod +x "$src/manage.py" "$dest/manage.py"
   fi
+done
+
+# 4b. Omarchy hooks
+for hook in "post-update.d/update-center-refresh.hook"; do
+  src="$DOTFILES_DIR/config/omarchy/hooks/$hook"
+  dest="$HOME/.config/omarchy/hooks/$hook"
+  mkdir -p "$(dirname "$dest")"
+  install_item "$src" "$dest"
+  chmod +x "$src" "$dest"
 done
 
 # 5. User binaries
@@ -357,6 +378,20 @@ if [[ -d "$DOTFILES_DIR/tools/chgh" ]]; then
     ok "Installed prebuilt chgh -> $HOME/.local/bin/chgh"
   else
     warn "Skipping chgh build — missing: ${missing_chgh_deps[*]}"
+  fi
+fi
+
+# Activate zoom in the current session: reload binds and load the fresh plugin.
+# hyprland.start only fires at login, so without this zoom stays inactive after
+# a fresh install until the next logout/reboot.
+if [[ -f "$HOME/.local/lib/hypr-zoom-pan/hypr-zoom-pan.so" ]]; then
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+    info "Reloading Hyprland config and activating hypr-zoom-pan..."
+    timeout 5 hyprctl plugin unload "$HOME/.local/lib/hypr-zoom-pan/hypr-zoom-pan.so" >/dev/null 2>&1 || true
+    timeout 5 hyprctl reload >/dev/null 2>&1 || true
+    HYPR_ZOOM_LOAD_DELAY=0 timeout 15 "$HOME/.local/bin/hypr-zoom-load" >/dev/null 2>&1 || true
+  else
+    warn "Hyprland not running; zoom activates automatically at next login."
   fi
 fi
 

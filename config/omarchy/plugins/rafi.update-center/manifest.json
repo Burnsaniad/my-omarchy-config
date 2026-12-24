@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "rafi.update-center",
+  "name": "Update Center",
+  "version": "1.0.0",
+  "author": "Rafi",
+  "description": "Pending updates dashboard for System, AUR, mise, Flatpak, Omarchy, and Plugins.",
+  "kinds": ["bar-widget"],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Update Center",
+    "description": "Update checker and launcher for system, AUR, mise, Flatpak, Omarchy, and plugins.",
+    "category": "System",
+    "aliases": ["updates", "update-center", "system-update"],
+    "allowMultiple": false,
+    "defaultSection": "centerEnd",
+    "defaults": {
+      "checkIntervalMin": 120
+    },
+    "schema": [
+      { "key": "checkIntervalMin", "type": "integer", "label": "Check interval (minutes)", "min": 15, "max": 720, "step": 15, "defaultValue": 120 }
+    ]
+  }
+}

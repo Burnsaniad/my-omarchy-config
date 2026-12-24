@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# Command line for the Notes plugin of the Omarchy shell.
+#
+# Notes are read and written by the running shell, which is the only writer of
+# notes.json: every command here is an IPC call to the plugin's service.
+
+set -euo pipefail
+
+readonly PLUGIN_ID="rafi.notes"
+readonly NAME="omarchy-notes"
+readonly COLORS="yellow pink blue green orange purple gray charcoal"
+# The shell reads a request whole, so it is bounded.
+readonly MAX_REQUEST_BYTES=130000
+# Where a request waits for the shell: a folder of the session, for its user only.
+readonly REQUEST_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID}/$NAME
+# The file of the request under way.
+REQUEST=""
+
+export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+# omarchy-shell gives up after 2s. A busy shell still carries the request out,
+# so giving up early reports a failure that did not happen, and the retry adds
+# a second note.
+export OMARCHY_SHELL_IPC_TIMEOUT=${OMARCHY_SHELL_IPC_TIMEOUT:-10s}
+readonly SHELL_COMMAND=${OMARCHY_NOTES_SHELL:-omarchy-shell}
+
+usage() {
+  cat <<USAGE
+Usage: $NAME <command> [arguments]
+
+Notes
+  list [--json]               Every note: id, color and first line
+  search <words> [--json]     The notes that hold every one of the words
+  show <id> [--json]          One note's Markdown
+  add [text] [options]        A new note; text may come from a pipe
+  set <id> [text] [options]   Change a note
+  append <id> <text>          Add lines to the end of a note
+  edit <id>                   Edit a note in \$VISUAL or \$EDITOR
+  pin <id> | unpin <id>       Keep a note at the top, or let it go
+  rm <id>...                  Delete notes
+
+Options of add and set
+  -c, --color <name>          ${COLORS// /, }
+  -p, --pin / --unpin         Pin to the top, or not
+  -w, --wide / --narrow       Span two columns, or one
+  -o, --open                  Bring the note up in the panel
+  -                           Read the text from standard input
+
+Panel
+  open [id]                   Open the panel, on a note if one is given
+  close | toggle
+  status                      Whether the plugin is running
+
+Setup (cli, skill, keybinding; all three when none is named)
+  setup [name]...             Command on your PATH, agent skill, shortcut
+  unsetup [name]...           Take them out again
+  setup-status [--json]
+
+An <id> may be shortened to any start of it that only one note has.
+USAGE
+}
+
+die() {
+  echo "$NAME: $*" >&2
+  exit 1
+}
+
+bad_usage() {
+  echo "$NAME: $*" >&2
+  echo "Run '$NAME help' for the commands." >&2
+  exit 2
+}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || die "'$1' is not installed"
+}
+
+# The arguments of a process can be read by others, and a request may hold the
+# text of a note. It goes into a file only its owner can read, and the shell is
+# told no more than that file's name. Sets REQUEST.
+write_request() {
+  (umask 077 && mkdir -p -- "$REQUEST_DIR") 2>/dev/null || die "cannot create $REQUEST_DIR"
+  [[ -d $REQUEST_DIR && ! -L $REQUEST_DIR && -O $REQUEST_DIR ]] || die "$REQUEST_DIR is not a folder of yours"
+  chmod 700 -- "$REQUEST_DIR" || die "$REQUEST_DIR cannot be made private"
+  # mktemp makes the file readable by its owner only.
+  REQUEST=$(mktemp "$REQUEST_DIR/request-XXXXXXXXXX") || die "cannot create a request file"
+  # Gone however the command ends.
+  trap 'rm -f -- "$REQUEST"' EXIT
+  printf '%s' "$1" >"$REQUEST"
+}
+
+# call <method> [payload]: prints the plugin's answer, or dies with its reason.
+call() {
+  local method=$1 answer sent=()
+  shift
+  need jq
+  need "$SHELL_COMMAND"
+  if (($#)); then
+    local LC_ALL=C
+    ((${#1} <= MAX_REQUEST_BYTES)) || die "the text is too long to send"
+    write_request "$1"
+    sent=("${REQUEST##*/}")
+  fi
+  answer=$("$SHELL_COMMAND" "$PLUGIN_ID" "$method" "${sent[@]}") ||
+    die "no answer. Is the shell running and the plugin enabled? (omarchy plugin enable $PLUGIN_ID)"
+  [[ -z $REQUEST ]] || rm -f -- "$REQUEST"
+  # Not repeated back: an answer can carry the text of a note.
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$answer" || die "the shell gave an unexpected answer"
+  if [[ $(jq -r '.ok' <<<"$answer") != true ]]; then
+    die "$(jq -r '.message // .error // "the request was refused"' <<<"$answer")"
+  fi
+  printf '%s\n' "$answer"
+}
+
+# A payload with only the id, and any extra jq object merged in.
+by_id() {
+  local extra=${2:-}
+  [[ -n $extra ]] || extra='{}'
+  jq -cn --arg id "$1" --argjson extra "$extra" '{id: $id} + $extra'
+}
+
+one_id() {
+  (($# == 1)) || bad_usage "this command takes one note id"
+}
+
+# Splits the arguments of add and set into OPTIONS (a JSON object) and TEXT.
+# HAS_TEXT tells an empty text from none.
+parse_note_arguments() {
+  OPTIONS='{}'
+  TEXT=""
+  HAS_TEXT=false
+  local words=() from_stdin=false literal=false
+  while (($#)); do
+    if $literal; then
+      words+=("$1")
+      shift
+      continue
+    fi
+    case $1 in
+      --) literal=true ;;
+      -) from_stdin=true ;;
+      -c | --color)
+        (($# >= 2)) || bad_usage "$1 needs a color"
+        [[ " $COLORS " == *" $2 "* && $2 != *" "* ]] || bad_usage "unknown color '$2' (${COLORS// /, })"
+        option --arg v "$2" '.color = $v'
+        shift
+        ;;
+      -p | --pin) option '.pin = true' ;;
+      --unpin) option '.pin = false' ;;
+      -w | --wide) option '.size = "wide"' ;;
+      --narrow) option '.size = "narrow"' ;;
+      -o | --open) option '.open = "preview"' ;;
+      # A Markdown list item starts with a dash too, and has a space in it.
+      -*[[:space:]]*) words+=("$1") ;;
+      -*) bad_usage "unknown option '$1'" ;;
+      *) words+=("$1") ;;
+    esac
+    shift
+  done
+  if $from_stdin; then
+    ((${#words[@]} == 0)) || bad_usage "give the text as arguments or on standard input, not both"
+    TEXT=$(cat)
+    HAS_TEXT=true
+  elif ((${#words[@]})); then
+    TEXT="${words[*]}"
+    HAS_TEXT=true
+  fi
+}
+
+option() {
+  OPTIONS=$(jq -c "$@" <<<"$OPTIONS")
+}
+
+# OPTIONS with the text, and an id if one is given. The text goes through a
+# pipe, so a long one is not an argument of jq.
+payload() {
+  local filter='$options' id=${1:-}
+  [[ -z $id ]] || filter+=' + {id: $id}'
+  if $HAS_TEXT; then filter+=' + {body: $body}'; fi
+  jq -cn --argjson options "$OPTIONS" --arg id "$id" \
+    --rawfile body <(printf '%s' "$TEXT") "$filter"
+}
+
+# One line for each note of an answer that carries a list of them.
+print_notes() {
+  jq -r '.notes[] | [.id, (if .pinned then "*" else " " end), .color, (if .excerpt == "" then "(empty)" else .excerpt end)] | join("\u001f")' <<<"$1" |
+    while IFS=$'\x1f' read -r id pin color excerpt; do
+      printf '%-12s %s %-9s %s\n' "$id" "${pin:- }" "$color" "$excerpt"
+    done
+}
+
+cmd_list() {
+  local json=false
+  if [[ ${1:-} == --json ]]; then
+    json=true
+    shift
+  fi
+  (($# == 0)) || bad_usage "list takes only --json"
+  local answer
+  answer=$(call list)
+  if $json; then jq '.notes' <<<"$answer"; else print_notes "$answer"; fi
+}
+
+cmd_search() {
+  local json=false words=() literal=false
+  while (($#)); do
+    case "$literal $1" in
+      "false --json") json=true ;;
+      "false --") literal=true ;;
+      *) words+=("$1") ;;
+    esac
+    shift
+  done
+  [[ -n ${words[*]//[[:space:]]/} ]] || bad_usage "search needs words to look for"
+  local answer
+  answer=$(call search "$(jq -cn --arg query "${words[*]}" '{query: $query}')")
+  if $json; then
+    jq '.notes' <<<"$answer"
+  else
+    print_notes "$answer"
+    [[ $(jq '.notes | length' <<<"$answer") != 0 ]] || echo "No note matches." >&2
+  fi
+}
+
+cmd_show() {
+  local json=false id=""
+  while (($#)); do
+    case $1 in
+      --json) json=true ;;
+      -*) bad_usage "unknown option '$1'" ;;
+      *)
+        [[ -z $id ]] || bad_usage "show takes one note id"
+        id=$1
+        ;;
+    esac
+    shift
+  done
+  [[ -n $id ]] || bad_usage "show needs a note id"
+  local answer
+  answer=$(call read "$(by_id "$id")")
+  if $json; then jq '.note' <<<"$answer"; else jq -r '.note.body' <<<"$answer"; fi
+}
+
+cmd_add() {
+  parse_note_arguments "$@"
+  if ! $HAS_TEXT && [[ ! -t 0 ]]; then
+    TEXT=$(cat)
+    HAS_TEXT=true
+  fi
+  # A note with nothing in it yet is one to write in.
+  if [[ -z $TEXT ]]; then option 'if .open then .open = "write" else . end'; fi
+  call add "$(payload)" | jq -r '.id'
+}
+
+cmd_set() {
+  (($#)) || bad_usage "set needs a note id"
+  local id=$1
+  shift
+  parse_note_arguments "$@"
+  $HAS_TEXT || [[ $OPTIONS != '{}' ]] || bad_usage "set needs text or an option"
+  call update "$(payload "$id")" >/dev/null
+}
+
+cmd_append() {
+  (($# >= 2)) || bad_usage "append needs a note id and text"
+  local id=$1 text
+  shift
+  if [[ $# == 1 && $1 == - ]]; then text=$(cat); else text="$*"; fi
+  call update "$(jq -cn --arg id "$id" --rawfile t <(printf '%s' "$text") '{id: $id, append: $t}')" >/dev/null
+}
+
+cmd_edit() {
+  one_id "$@"
+  local answer id updated work editor
+  answer=$(call read "$(by_id "$1")")
+  id=$(jq -r '.note.id' <<<"$answer")
+  updated=$(jq -r '.note.updated' <<<"$answer")
+  # mktemp makes the file readable by its owner only.
+  work=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/$NAME-XXXXXX.md")
+  jq -j '.note.body' <<<"$answer" >"$work"
+  local before
+  before=$(cat "$work")
+  read -ra editor <<<"${VISUAL:-${EDITOR:-nvim}}"
+  if ! "${editor[@]}" "$work"; then
+    die "the editor failed; the note is unchanged, your text is in $work"
+  fi
+  if [[ $(cat "$work") == "$before" ]]; then
+    rm -f -- "$work"
+    echo "No changes."
+    return
+  fi
+  local request
+  request=$(jq -cn --arg id "$id" --argjson updated "$updated" \
+    --rawfile body <(printf '%s' "$(cat "$work")") '{id: $id, body: $body, ifUpdated: $updated}')
+  # A refused save must not take the typed text with it.
+  (call update "$request" >/dev/null) || die "not saved; your text is in $work"
+  rm -f -- "$work"
+}
+
+cmd_pin() {
+  local value=$1
+  shift
+  one_id "$@"
+  call update "$(by_id "$1" "{\"pin\": $value}")" >/dev/null
+}
+
+cmd_rm() {
+  (($#)) || bad_usage "rm needs a note id"
+  local id
+  for id in "$@"; do
+    call remove "$(by_id "$id")" | jq -r '"Removed " + .id'
+  done
+}
+
+cmd_open() {
+  if (($# == 0)); then
+    call open >/dev/null
+    return
+  fi
+  one_id "$@"
+  call show "$(by_id "$1" '{"mode": "preview"}')" >/dev/null
+}
+
+cmd_status() {
+  local answer
+  answer=$(call ping)
+  jq -r '"Notes \(.version) is running with \(.count) note(s)."' <<<"$answer"
+}
+
+# ------------------------------------------------------------------ setup
+
+# The plugin folder this command belongs to. The link on the PATH holds the
+# folder as it was named, so one step of it is followed and no more.
+plugin_root() {
+  local entry=${BASH_SOURCE[0]} target root
+  if [[ -L $entry ]]; then
+    target=$(readlink -- "$entry")
+    if [[ $target == /* ]]; then entry=$target; else entry=$(dirname -- "$entry")/$target; fi
+  fi
+  root=$(cd -- "$(dirname -- "$entry")/.." 2>/dev/null && pwd) || root=""
+  if [[ ! -f $root/scripts/integrations.sh ]]; then
+    root=$(dirname -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")")
+  fi
+  printf '%s\n' "$root"
+}
+
+# The same script the board's buttons run, so they cannot disagree.
+integrations() {
+  exec bash "$(plugin_root)/scripts/integrations.sh" "$@"
+}
+
+main() {
+  local command=${1:-help}
+  (($#)) && shift
+  case $command in
+    list | ls) cmd_list "$@" ;;
+    search | find) cmd_search "$@" ;;
+    show | cat) cmd_show "$@" ;;
+    add | new) cmd_add "$@" ;;
+    set) cmd_set "$@" ;;
+    append) cmd_append "$@" ;;
+    edit) cmd_edit "$@" ;;
+    pin) cmd_pin true "$@" ;;
+    unpin) cmd_pin false "$@" ;;
+    rm | remove) cmd_rm "$@" ;;
+    open) cmd_open "$@" ;;
+    close) call close >/dev/null ;;
+    toggle) call toggle >/dev/null ;;
+    status) cmd_status ;;
+    setup) integrations install "$@" ;;
+    unsetup) integrations remove "$@" ;;
+    setup-status) integrations status "$@" ;;
+    help | -h | --help) usage ;;
+    *) bad_usage "unknown command '$command'" ;;
+  esac
+}
+
+main "$@"

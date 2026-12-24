@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.rafi-sama.sleep-doctor",
+  "name": "Sleep Doctor",
+  "version": "1.0.0",
+  "author": "Rafi-Sama",
+  "license": "MIT",
+  "description": "Why did the battery drain while the laptop was closed? After each wake: how long it slept, what it cost, how much was real deep sleep, and what woke it.",
+  "homepage": "https://github.com/Rafi-Sama/omarchy-sleep-doctor",
+  "repository": "https://github.com/Rafi-Sama/omarchy-sleep-doctor",
+  "keywords": ["sleep", "suspend", "battery", "drain", "wake", "s0ix", "hibernate", "laptop"],
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Widget.qml"
+  },
+  "barWidget": {
+    "displayName": "Sleep Doctor",
+    "description": "What the last sleep cost, and what woke the laptop",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

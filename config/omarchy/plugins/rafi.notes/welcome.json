@@ -1,0 +1,7 @@
+{
+  "notes": [
+    {"id": "welcome1", "color": "yellow", "body": "# Welcome\nYour sticky notes, one click away in the bar.\n\n- [ ] Tick this box\n- [ ] Click a note to edit it\n- [ ] Press **New note**\n\nDone reading? Hover a note and delete it."},
+    {"id": "welcome2", "color": "purple", "body": "## Set up\n1. Press the settings button, top right\n2. Under **Integrations**, press **Set up all**\n\nThat adds:\n\n- a terminal command\n- a skill for your AI agent\n- `SUPER + ALT + N` to open the board\n\nThen tell your agent:\n\n> Put this in Notes."},
+    {"id": "welcome3", "color": "blue", "body": "## Keys\nPress `CTRL + SPACE`, let go, then:\n\n- `c` new note\n- `/` search\n- `s` settings\n- `?` every key binding\n\n`Esc` closes the board."}
+  ]
+}

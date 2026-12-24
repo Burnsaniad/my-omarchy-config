@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "rafi.notifications-center",
+  "name": "Notifications",
+  "version": "1.0.0",
+  "author": "Rafi",
+  "description": "Notification history center, search, Do Not Disturb toggle, and screenshot previews.",
+  "kinds": ["bar-widget"],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Notifications",
+    "description": "Notification history panel and Do Not Disturb toggle.",
+    "category": "System",
+    "aliases": ["notifications", "notif", "bell"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

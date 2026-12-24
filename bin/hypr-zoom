@@ -6,6 +6,8 @@ STEP_FACTOR="${ZOOM_STEP:-1.2}"
 MAX_ZOOM="${ZOOM_MAX:-4.0}"
 SNAP_THRESHOLD="${ZOOM_SNAP:-0.02}"
 SO_PATH="$HOME/.local/lib/hypr-zoom-pan/hypr-zoom-pan.so"
+HASH_PATH="$HOME/.local/lib/hypr-zoom-pan/commit_hash.txt"
+LOADER_BIN="$HOME/.local/bin/hypr-zoom-load"
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]]; then
   RUNTIME_DIR="$XDG_RUNTIME_DIR"
 elif [[ -d "/run/user/$(id -u)" ]]; then
@@ -28,11 +30,31 @@ plugin_loaded() {
   [[ "$out" == zoom:* || "$out" == \{* ]]
 }
 
+# Lazily load the plugin when a zoom command is used. This keeps zoom working
+# immediately after install/reload, where hyprland.start has already fired and
+# the detached loader would otherwise not run again until the next login.
+try_load_plugin() {
+  [[ -x "$LOADER_BIN" && -f "$SO_PATH" ]] || return 1
+  # Respect the crash-loop sentinel; `hypr-zoom enable` clears it.
+  [[ -f "$SENTINEL_PATH" ]] && return 1
+
+  local live="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+  local built
+  built="$(tr -d '[:space:]' < "$HASH_PATH" 2>/dev/null || true)"
+  [[ -n "$live" && -n "$built" && "$built" == "${live%%_*}" ]] || return 1
+
+  HYPR_ZOOM_LOAD_DELAY=0 timeout 15 "$LOADER_BIN" >/dev/null 2>&1 || true
+  plugin_loaded
+}
+
 cmd="${1:-status}"
 
 case "$cmd" in
   in|out|reset)
     acquire_lock
+    if ! plugin_loaded; then
+      try_load_plugin || true
+    fi
     if plugin_loaded; then
       timeout 5 hyprctl zoom_pan "$cmd" >/dev/null
       exit 0
@@ -45,6 +67,9 @@ case "$cmd" in
       exit 1
     fi
     acquire_lock
+    if ! plugin_loaded; then
+      try_load_plugin || true
+    fi
     if plugin_loaded; then
       timeout 5 hyprctl zoom_pan "set $val" >/dev/null
       exit 0
