@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"chgh/internal/profiles"
 	"chgh/internal/runner"
@@ -382,11 +384,40 @@ func CopyToClipboard(ctx context.Context, r runner.Runner, text string) (string,
 		{"clip.exe", nil},
 	}
 	for _, c := range candidates {
-		if _, err := r.LookPath(c.bin); err == nil {
-			if _, err := r.RunWithStdin(ctx, text, c.bin, c.args...); err == nil {
+		path, err := r.LookPath(c.bin)
+		if err != nil {
+			continue
+		}
+		if isExecRunner(r) {
+			if err := runClipboardCmd(ctx, path, c.args, text); err == nil {
 				return c.bin, nil
 			}
+			continue
+		}
+		if _, err := r.RunWithStdin(ctx, text, c.bin, c.args...); err == nil {
+			return c.bin, nil
 		}
 	}
 	return "", errors.New("no clipboard tool found (pbcopy, wl-copy, xclip, clip.exe)")
+}
+
+func isExecRunner(r runner.Runner) bool {
+	switch r.(type) {
+	case runner.ExecRunner, *runner.ExecRunner:
+		return true
+	default:
+		return false
+	}
+}
+
+func runClipboardCmd(ctx context.Context, bin string, args []string, text string) error {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdin = strings.NewReader(text)
+	// Do not attach stdout/stderr pipes: wl-copy and xclip fork background
+	// daemons that inherit those FDs and keep them open until the clipboard
+	// selection is replaced, which would otherwise block cmd.Run() indefinitely.
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.WaitDelay = 500 * time.Millisecond
+	return cmd.Run()
 }

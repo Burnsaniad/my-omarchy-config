@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -181,5 +183,63 @@ func TestSwitchStepOrdering(t *testing.T) {
 		if !strings.HasPrefix(rr.calls[i], prefix) {
 			t.Errorf("step %d: got %q, want prefix %q", i, rr.calls[i], prefix)
 		}
+	}
+}
+
+func TestAddSSHBlockCopiesAsync(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("CHGH_DRY_RUN", "")
+
+	keyPath := filepath.Join(tmp, ".ssh", "id_ed25519_work")
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantPub := "ssh-ed25519 AAAATEST work@example.com"
+	if err := os.WriteFile(keyPath+".pub", []byte(wantPub+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := &recordingRunner{}
+	m := NewModel(rr, &profiles.Store{}, tmp)
+	m.Screen = ScreenAddProgress
+	p := profiles.Profile{
+		Alias:          "work",
+		GitHubUsername: "octowork",
+		GitEmail:       "work@example.com",
+		SSHKeyPath:     keyPath,
+		SSHHostAlias:   "github-work",
+	}
+	m.AddState = addProgressState{profile: p, step: addStepSSHConfig}
+
+	msg := m.runAddSSHBlockCmd(p)()
+	blockMsg, ok := msg.(addSSHBlockMsg)
+	if !ok {
+		t.Fatalf("expected addSSHBlockMsg, got %T", msg)
+	}
+	if blockMsg.err != nil {
+		t.Fatalf("unexpected error: %v", blockMsg.err)
+	}
+	if blockMsg.pubKey != wantPub {
+		t.Fatalf("expected pubKey %q, got %q", wantPub, blockMsg.pubKey)
+	}
+	if len(rr.calls) == 0 {
+		t.Fatalf("expected clipboard copy to run inside runAddSSHBlockCmd")
+	}
+
+	callsBeforeUpdate := len(rr.calls)
+	next, _ := m.Update(blockMsg)
+	m = next.(Model)
+	if len(rr.calls) != callsBeforeUpdate {
+		t.Fatalf("updateAddSSHBlock executed runner synchronously during Update")
+	}
+	if m.AddState.step != addStepWaitUpload {
+		t.Fatalf("expected addStepWaitUpload, got %v", m.AddState.step)
+	}
+	if m.AddState.pubKey != wantPub {
+		t.Fatalf("expected state pubKey %q, got %q", wantPub, m.AddState.pubKey)
+	}
+	if !strings.Contains(m.AddState.clipMsg, "Copied to clipboard") {
+		t.Fatalf("expected clipboard toast message, got %q", m.AddState.clipMsg)
 	}
 }

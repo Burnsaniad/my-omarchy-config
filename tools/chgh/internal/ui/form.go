@@ -221,7 +221,11 @@ type addProgressState struct {
 }
 
 type addKeygenMsg struct{ err error }
-type addSSHBlockMsg struct{ err error }
+type addSSHBlockMsg struct {
+	pubKey  string
+	clipMsg string
+	err     error
+}
 type addSSHVerifyMsg struct {
 	ok   bool
 	user string
@@ -259,7 +263,18 @@ func (m Model) runAddSSHBlockCmd(p profiles.Profile) tea.Cmd {
 		if err := sshconfig.UpsertBlock(p); err != nil {
 			return addSSHBlockMsg{err: err}
 		}
-		return addSSHBlockMsg{}
+		var pubKey, clipMsg string
+		if pub, err := sshconfig.ReadPublicKey(p.SSHKeyPath); err == nil {
+			pubKey = pub
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if tool, cErr := sshconfig.CopyToClipboard(ctx, m.Runner, pub); cErr == nil {
+				clipMsg = fmt.Sprintf("Copied to clipboard via %s", tool)
+			} else {
+				clipMsg = "Copy the public key above manually"
+			}
+		}
+		return addSSHBlockMsg{pubKey: pubKey, clipMsg: clipMsg}
 	}
 }
 
@@ -286,17 +301,8 @@ func (m Model) updateAddSSHBlock(msg addSSHBlockMsg) (tea.Model, tea.Cmd) {
 		m.AddState.errMsg = msg.err.Error()
 		return m, nil
 	}
-	pub, err := sshconfig.ReadPublicKey(m.AddState.profile.SSHKeyPath)
-	if err == nil {
-		m.AddState.pubKey = pub
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if tool, cErr := sshconfig.CopyToClipboard(ctx, m.Runner, pub); cErr == nil {
-			m.AddState.clipMsg = fmt.Sprintf("Copied to clipboard via %s", tool)
-		} else {
-			m.AddState.clipMsg = "Copy the public key above manually"
-		}
-	}
+	m.AddState.pubKey = msg.pubKey
+	m.AddState.clipMsg = msg.clipMsg
 	m.AddState.step = addStepWaitUpload
 	return m, nil
 }

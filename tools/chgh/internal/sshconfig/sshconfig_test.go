@@ -1,11 +1,15 @@
 package sshconfig
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"chgh/internal/profiles"
+	"chgh/internal/runner"
 )
 
 func TestUpsertBlockIdempotencyAndBackup(t *testing.T) {
@@ -66,5 +70,43 @@ func TestUpsertBlockIdempotencyAndBackup(t *testing.T) {
 	}
 	if !strings.Contains(string(afterRemove), "Host custom") {
 		t.Error("unmanaged lines lost after RemoveBlock")
+	}
+}
+
+func TestCopyToClipboardDoesNotBlockOnDaemonizedChild(t *testing.T) {
+	binDir := t.TempDir()
+	captured := filepath.Join(binDir, "captured.txt")
+	// Simulate wl-copy / xclip: consume stdin, spawn a background child that
+	// inherits stdout/stderr and stays alive, then exit 0 immediately.
+	script := "#!/bin/sh\ncat > " + captured + "\n(sleep 5) &\nexit 0\n"
+	fakeWlCopy := filepath.Join(binDir, "wl-copy")
+	if err := os.WriteFile(fakeWlCopy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CHGH_DRY_RUN", "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	tool, err := CopyToClipboard(ctx, runner.ExecRunner{}, "ssh-ed25519 AAAA test@example")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("CopyToClipboard failed: %v", err)
+	}
+	if tool != "wl-copy" {
+		t.Fatalf("expected tool wl-copy, got %q", tool)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("CopyToClipboard blocked on background child (%v)", elapsed)
+	}
+
+	got, err := os.ReadFile(captured)
+	if err != nil {
+		t.Fatalf("failed reading captured clipboard payload: %v", err)
+	}
+	if string(got) != "ssh-ed25519 AAAA test@example" {
+		t.Fatalf("clipboard payload mismatch: got %q", string(got))
 	}
 }
